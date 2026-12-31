@@ -154,6 +154,31 @@ ready for real production”*; otherwise the panel lists exactly which pillar bl
 
 ---
 
+## 4a. GitHub (left menu — management; Settings holds the configuration)
+
+The **GitHub** item in the left sidebar is where you *manage* GitHub; **Settings** only
+holds the *configuration* (your token). Workspaces live at the top of the same sidebar:
+select/create/delete the active workspace, see its projects, and add folders with the
+native picker (`+ Add project folder…`) — the Project page mirrors this as a titled card.
+
+- **Connect (Settings):** *Create a GitHub token* opens
+  `github.com/settings/personal-access-tokens/new` in your browser. Exact permissions:
+  Repository access = your selected repositories; Repository permissions =
+  **Contents: Read and write** (clone/import/commit/push/fix branches),
+  **Pull requests: Read and write** (open PRs), **Metadata: Read-only** (auto-required by GitHub).
+  No account permissions are needed. Paste the token in Settings (keychain only).
+- **Import (GitHub page):** *List my repositories → Import* clones a repo into the app
+  imports folder and registers it as a project in the chosen workspace.
+- **Sync (GitHub page, or Project → Overview card):** pick a project → branch, dirty
+  count, ahead/behind, remote; **Commit** (your message), **Push**, **Pull**
+  (`--ff-only`), **Sync** (pull + push). HTTPS remotes authenticate with the Settings
+  token via an Authorization extraheader (never in URLs or logs).
+- **Push fix branch + PR (GitHub page):** sends an approved Execution Plan to a new
+  branch and opens a PR against *your* `owner/repo` — nothing is pre-filled; there is
+  no default account in the shipped app.
+
+---
+
 ## 5. History
 
 The **History** tab is the audit trail persisted in local SQLite: every scan iteration,
@@ -192,14 +217,19 @@ with your PIN first (the page tells you instead of showing a blank list).
   over the Model Context Protocol (stdio; optional loopback HTTP with bearer token).
   Read tools first; write tools (`run_rescan`, container start/stop) require
   `MEERKATGUARD_MCP_ALLOW_WRITE=1`. Full reference: `docs/MCP.md`.
-- **AI Providers:** OpenRouter (free models available), DeepSeek or OpenAI — one
-  OpenAI-compatible client. Keys go to the **OS keychain** (fallback: AES-GCM wrapped
-  with a PIN-derived key). Without a provider, deterministic fixes still work and
-  scans still complete.
-- **GitHub:** save a fine-grained PAT (Contents + Pull requests), *List my
-  repositories* and *Import* (clone via git into the app imports folder + register as
-  project), or *Push fix branch + PR* for an approved plan. Never automatic.
-- **PIN security:** change PIN (current + new) or lock now; auto-lock after 15 minutes.
+- **AI Providers:** manage unlimited provider instances (OpenRouter with free models,
+  DeepSeek, OpenAI, or any OpenAI-compatible custom endpoint): add/edit them (label,
+  base URL, model, key — leave the key empty when editing to keep the stored one),
+  **Set active** the one the agent/plan generator uses, **Enable/Disable** temporarily,
+  or delete (key removed from keychain). Keys go to the **OS keychain** (fallback:
+  AES-GCM wrapped with a PIN-derived key when a PIN is enabled). Without any provider,
+  deterministic fixes still work and scans still complete.
+- **GitHub (configuration only):** create a fine-grained PAT with the exact permissions
+  listed in §4a (Contents + Pull requests read/write, Metadata read-only) via the
+  *Create a GitHub token* link, then save it here (keychain only). Managing repos,
+  importing, syncing and pushing fix PRs lives in the **GitHub** left-menu page (§4a).
+- **PIN security (optional):** if no PIN is set, set one up here; if enabled, change it,
+  disable it (current PIN required), or lock now. Auto-lock after 15 minutes.
 - **Updates:** signed Tauri updater checks GitHub Releases
   (`SNGLL-Labs/meerkatguard`) and installs in one click. Signing keys live only as
   repo secrets — never in code.

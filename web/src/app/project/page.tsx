@@ -3,10 +3,10 @@ import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   addProject, applyPlan, auditPackages, createCustomSkill, createWorkspace, deleteWorkspace, generatePlan, getLatestPlan, getSkill,
-  gitCommit, gitPull, gitPush, gitStatus, gitSync,
   listContainers, listProjects, listSkills, listWorkspaces, openPreview, previewDevtools, revertPlan, runBrowserFlow,
   runHttpProbes, runScan, saveSkillBody, seedTestContainer, startTestContainer, stopTestContainer, upgradePackages,
 } from "@/lib/tauri";
+import GitSyncCard from "@/components/GitSyncCard";
 import type { ContainerInfo, Finding, PackageAudit, Plan, Project, ScanSummary, Skill, Workspace } from "@/lib/types";
 
 const TABS = ["Overview", "Scan", "Execution Plan", "Browser", "Packages", "Docker"] as const;
@@ -56,10 +56,6 @@ function ProjectInner() {
   const [editFail, setEditFail] = useState("");
   const [seedTable, setSeedTable] = useState("users");
   const [seedRows, setSeedRows] = useState(1000);
-  const [gitInfo, setGitInfo] = useState<{ is_repo: boolean; branch: string | null; dirty_count: number; ahead: number; behind: number; has_upstream: boolean; remote_url: string | null } | null>(null);
-  const [commitMsg, setCommitMsg] = useState("");
-  const [gitMsg, setGitMsg] = useState("");
-  const [gitBusy, setGitBusy] = useState(false);
 
   useEffect(() => {
     listProjects().then(setProjects).catch(() => {});
@@ -80,31 +76,6 @@ function ProjectInner() {
 
   function currentProjectId() {
     return projectId || projects[0]?.id || "";
-  }
-
-  async function refreshGitStatus() {
-    const pid = currentProjectId();
-    if (!pid) return;
-    try { setGitInfo(await gitStatus(pid)); }
-    catch (e) { setGitMsg(e instanceof Error ? e.message : String(e)); }
-  }
-
-  async function doGitAction(action: "commit" | "push" | "pull" | "sync") {
-    const pid = currentProjectId();
-    if (!pid) { setGitMsg("Add/open a project first."); return; }
-    if (action === "commit" && !commitMsg.trim()) { setGitMsg("Write a commit message first."); return; }
-    setGitBusy(true); setGitMsg("Running git…");
-    try {
-      const out = action === "commit" ? await gitCommit(pid, commitMsg.trim())
-        : action === "push" ? await gitPush(pid)
-        : action === "pull" ? await gitPull(pid)
-        : await gitSync(pid);
-      setGitMsg(out || "Done.");
-      if (action === "commit") setCommitMsg("");
-      await refreshGitStatus();
-    } catch (e) {
-      setGitMsg(e instanceof Error ? e.message : String(e));
-    } finally { setGitBusy(false); }
   }
 
   async function doCreateSkill() {
@@ -141,14 +112,8 @@ function ProjectInner() {
 
   useEffect(() => {
     if (tab === "Docker") refreshContainers();
-    if (tab === "Overview") refreshGitStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, projectId]);
-
-  useEffect(() => {
-    if (projects.length > 0 && tab === "Overview") refreshGitStatus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects]);
+  }, [tab]);
 
   async function refreshContainers() {
     try { setContainers(await listContainers()); }
@@ -317,29 +282,11 @@ function ProjectInner() {
           </button>
 
           <section className="mt-6 max-w-2xl rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold">GitHub sync</h3>
-              <button onClick={refreshGitStatus} className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs">Refresh status</button>
+            <h3 className="font-bold">GitHub sync</h3>
+            <p className="mt-1 text-xs text-slate-400">Full management lives in the <a href="/github" className="font-semibold text-[#FF6A00]">GitHub</a> menu item; this is the same card scoped to the current project.</p>
+            <div className="mt-3">
+              <GitSyncCard projectId={currentProjectId()} />
             </div>
-            {gitInfo === null && <p className="mt-2 text-sm text-slate-400">Loading git status…</p>}
-            {gitInfo && !gitInfo.is_repo && (
-              <p className="mt-2 text-sm text-slate-500">This project is not a git repository. Initialize one or import it from GitHub in Settings.</p>
-            )}
-            {gitInfo?.is_repo && (
-              <p className="mt-2 text-sm text-slate-600">
-                <strong>{gitInfo.branch ?? "(detached)"}</strong> · {gitInfo.dirty_count} uncommitted change(s) · ahead {gitInfo.ahead} / behind {gitInfo.behind}
-                {gitInfo.remote_url ? <> · <span className="text-slate-400">{gitInfo.remote_url}</span></> : <> · <span className="text-warn">no origin remote</span></>}
-              </p>
-            )}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <input value={commitMsg} onChange={(e) => setCommitMsg(e.target.value)} placeholder="Commit message" className="min-w-[220px] flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm" />
-              <button disabled={gitBusy || !gitInfo?.is_repo} onClick={() => doGitAction("commit")} className="rounded-md bg-accent px-3 py-1.5 text-sm font-semibold text-ink disabled:opacity-40">Commit</button>
-              <button disabled={gitBusy || !gitInfo?.is_repo} onClick={() => doGitAction("push")} className="rounded-md bg-black px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-40">Push</button>
-              <button disabled={gitBusy || !gitInfo?.is_repo} onClick={() => doGitAction("pull")} className="rounded-md bg-white px-3 py-1.5 text-sm border border-slate-300 disabled:opacity-40">Pull</button>
-              <button disabled={gitBusy || !gitInfo?.is_repo} onClick={() => doGitAction("sync")} className="rounded-md bg-white px-3 py-1.5 text-sm border border-slate-300 disabled:opacity-40">Sync (pull + push)</button>
-            </div>
-            <p className="mt-2 text-[11px] text-slate-400">Push/pull use the GitHub token from Settings when the remote is HTTPS. Connect it there first.</p>
-            {gitMsg && <p className="mt-2 text-sm text-slate-600">{gitMsg}</p>}
           </section>
         </div>
       )}

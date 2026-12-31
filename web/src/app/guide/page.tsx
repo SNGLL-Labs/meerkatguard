@@ -32,7 +32,7 @@ export default function GuidePage() {
         </Section>
 
         <Section title="2. Project & Scan">
-          <p><strong>Workspaces:</strong> create unlimited workspaces from the row above the project chips, then add project folders (absolute local paths, respecting <code>.gitignore</code>). The stack (Node/Rust/Python/Go…) is detected automatically.</p>
+          <p><strong>Workspaces:</strong> managed directly in the <strong>left sidebar</strong> (top section): select the active workspace, create one with +, delete it with ✕, see its projects, and <em>+ Add project folder…</em> (native folder picker). The same card also exists at the top of this page. The stack (Node/Rust/Python/Go…) is detected automatically.</p>
           <ul className="list-disc space-y-1 pl-5">
             <li><strong>Overview:</strong> per-iteration summary — Found (failures), Fixed (applied fixes) and <em>Action Required by You</em> (e.g. rotating a leaked API key).</li>
             <li><strong>Scan:</strong> <em>Automatic</em> evaluates all 25 skills; <em>Manual</em> only the checked subset. Verdicts: <code>pass</code>, <code>fail</code>, <code>not_applicable</code> (surface absent), <code>unknown</code> (insufficient evidence — blocks certification). Every finding cites <code>path:line</code> evidence.</li>
@@ -57,6 +57,16 @@ export default function GuidePage() {
 
         <Section title="4. Certification">
           <p>All 5 pillars must be green on the <strong>current</strong> code tree: Skills Security, Up-to-Date Packages, Functional + Browser/DevTools Tests, Large-Scale Traffic Performance, and Resilience. Any code change invalidates the badge until you re-scan (the report pins the evaluated tree hash). When green, download the Markdown or JSON report: <em>“This app is ready for real production”</em>.</p>
+        </Section>
+
+        <Section title="4a. GitHub (left menu — management; Settings holds the configuration)">
+          <p>The <strong>GitHub</strong> item in the left menu is where you <em>manage</em> GitHub; <strong>Settings</strong> only holds the <em>configuration</em> (your token).</p>
+          <ul className="list-disc space-y-1 pl-5">
+            <li><strong>Connect:</strong> in Settings, click <em>Create a GitHub token</em> (opens github.com in your browser) and follow the exact permissions listed there: Repository access = your repos; Repository permissions = <strong>Contents: Read and write</strong>, <strong>Pull requests: Read and write</strong>, <strong>Metadata: Read-only</strong> (auto-required). Paste the token in Settings and save it — it never leaves your OS keychain.</li>
+            <li><strong>Import:</strong> back in the GitHub page, <em>List my repositories → Import</em> clones one into your imports folder and registers it as a project.</li>
+            <li><strong>Sync a project:</strong> pick the project and use Commit (with your message), Push, Pull or Sync (pull + push). Status shows branch, uncommitted changes and ahead/behind.</li>
+            <li><strong>Push fix branch + PR:</strong> send an approved Execution Plan to a new branch and open a PR against your own <code>owner/repo</code> (nothing is pre-filled — there is no default account).</li>
+          </ul>
         </Section>
 
         <Section title="4b. History">

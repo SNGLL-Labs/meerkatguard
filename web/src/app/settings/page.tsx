@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import {
-  changePin, checkAppUpdate, deleteAiProvider, disablePin, githubImportRepo, githubListRepos,
-  githubPushFix, githubSaveToken, listAiProviders, openExternal, pinLock, pinSetup, pinStatus,
-  saveAiProvider, setActiveAiProvider, setAiProviderEnabled,
+  changePin, checkAppUpdate, deleteAiProvider, disablePin, githubSaveToken, listAiProviders,
+  pinLock, pinSetup, pinStatus, saveAiProvider, setActiveAiProvider, setAiProviderEnabled,
   type AiProvider,
 } from "@/lib/tauri";
+import GitHubTokenHelp from "@/components/GitHubTokenHelp";
 
 const PRESET_BASE: Record<string, string> = {
   openrouter: "https://openrouter.ai/api/v1",
@@ -13,8 +13,6 @@ const PRESET_BASE: Record<string, string> = {
   openai: "https://api.openai.com/v1",
   custom: "",
 };
-const TOKEN_URL = "https://github.com/settings/personal-access-tokens/new";
-
 export default function SettingsPage() {
   const [msg, setMsg] = useState("");
   // PIN state
@@ -30,13 +28,8 @@ export default function SettingsPage() {
   const [pBase, setPBase] = useState(PRESET_BASE.openrouter);
   const [pModel, setPModel] = useState("openai/gpt-4o-mini");
   const [pKey, setPKey] = useState("");
-  // GitHub
+  // GitHub (configuration only — management lives in the GitHub menu page)
   const [ghToken, setGhToken] = useState("");
-  const [ownerRepo, setOwnerRepo] = useState("");
-  const [baseBranch, setBaseBranch] = useState("main");
-  const [projectId, setProjectId] = useState("");
-  const [planId, setPlanId] = useState("");
-  const [repos, setRepos] = useState<{ full_name: string; name: string; html_url: string; private: boolean }[]>([]);
   const [updateMsg, setUpdateMsg] = useState("");
 
   async function refreshProviders() {
@@ -66,13 +59,6 @@ export default function SettingsPage() {
       await githubSaveToken(ghToken);
       setGhToken("");
       setMsg("GitHub token saved in the OS keychain.");
-    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
-  }
-
-  async function pushFix() {
-    try {
-      const r = await githubPushFix(projectId, planId, ownerRepo, baseBranch);
-      setMsg(`Pushed branch ${r.branch} — PR: ${r.pr_url}`);
     } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
   }
 
@@ -173,59 +159,16 @@ export default function SettingsPage() {
       </section>
 
       <section className="mt-4 rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
-        <h2 className="font-semibold">GitHub integration</h2>
+        <h2 className="font-semibold">GitHub connection (configuration)</h2>
         <p className="mt-1 text-slate-400">
-          Connect your own GitHub account with a fine-grained personal access token.
-          It is stored in the OS keychain only. Per-project day-to-day sync (commit / push / pull)
-          lives in <strong>Project &amp; Scan → GitHub sync</strong>; here you connect the account and import repos.
+          Connect <strong>your own</strong> GitHub account — there is no default account or repository.
+          The token is stored in the OS keychain only. Managing repositories, syncing projects
+          (commit / push / pull) and pushing fixes lives in the <strong>GitHub</strong> item of the left menu.
         </p>
         <div className="mt-3 grid gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button onClick={() => openExternal(TOKEN_URL).catch(() => window.open(TOKEN_URL, "_blank"))}
-              className="rounded-md bg-black px-3 py-1.5 font-semibold text-white">
-              Create a GitHub token →
-            </button>
-            <span className="text-xs text-slate-500">opens github.com/settings/personal-access-tokens/new in your browser</span>
-          </div>
-          <details className="rounded-md bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">
-            <summary className="cursor-pointer font-semibold text-slate-700">How to create the token (1 minute)</summary>
-            <ol className="mt-2 list-decimal space-y-1 pl-5">
-              <li>Open the link above (or GitHub → Settings → Developer settings → Fine-grained tokens).</li>
-              <li>Click <em>Generate new token</em>, name it (e.g. “MeerkatGuard”), set an expiration.</li>
-              <li>Under <em>Repository access</em>, choose the repos MeerkatGuard may work with.</li>
-              <li>Under <em>Permissions → Repository</em>, enable <strong>Contents</strong> and <strong>Pull requests</strong> (read/write).</li>
-              <li>Generate, copy the token once, and paste it below. Then <em>List my repositories</em> to import a project.</li>
-            </ol>
-          </details>
-          <input type="password" value={ghToken} onChange={(e) => setGhToken(e.target.value)} placeholder="GitHub token (ghp_… / github_pat_…)" className={inputCls} />
-          <button onClick={saveGhToken} className="rounded-md bg-white/10 px-3 py-1.5 w-fit border border-slate-200">Save GitHub token</button>
-          <input value={ownerRepo} onChange={(e) => setOwnerRepo(e.target.value)} placeholder="owner/repo — your account and repo (no default)" className={inputCls} />
-          <div className="flex gap-2">
-            <input value={baseBranch} onChange={(e) => setBaseBranch(e.target.value)} placeholder="base branch" className="flex-1 rounded-md bg-black/40 border border-slate-300 px-2 py-2" />
-            <input value={projectId} onChange={(e) => setProjectId(e.target.value)} placeholder="project id" className="flex-1 rounded-md bg-black/40 border border-slate-300 px-2 py-2" />
-            <input value={planId} onChange={(e) => setPlanId(e.target.value)} placeholder="plan id" className="flex-1 rounded-md bg-black/40 border border-slate-300 px-2 py-2" />
-          </div>
-          <button onClick={pushFix} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink w-fit">Push fix branch + PR</button>
-          <div className="border-t border-slate-200 pt-3">
-            <p className="font-medium">Import a repository</p>
-            <button onClick={async () => {
-              try { setRepos(await githubListRepos()); }
-              catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
-            }} className="mt-2 rounded-md bg-white/10 border border-slate-200 px-3 py-1.5 w-fit">List my repositories</button>
-            <div className="mt-2 grid gap-1">
-              {repos.map((r) => (
-                <div key={r.full_name} className="flex items-center gap-2 rounded bg-slate-50 px-2 py-1.5 text-xs">
-                  <span className="flex-1">{r.full_name} {r.private ? "(private)" : "(public)"}</span>
-                  <button onClick={async () => {
-                    try {
-                      const pid = await githubImportRepo("default", r.full_name);
-                      setMsg(`Imported ${r.full_name} as project ${pid}.`);
-                    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
-                  }} className="rounded bg-accent px-2 py-1 font-semibold text-white">Import</button>
-                </div>
-              ))}
-            </div>
-          </div>
+          <GitHubTokenHelp />
+          <input type="password" value={ghToken} onChange={(e) => setGhToken(e.target.value)} placeholder="Paste your GitHub token here" className={inputCls} />
+          <button onClick={saveGhToken} className="rounded-md bg-black px-3 py-1.5 w-fit font-semibold text-white">Save GitHub token</button>
         </div>
       </section>
 

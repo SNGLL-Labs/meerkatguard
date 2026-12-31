@@ -116,6 +116,16 @@ export interface PackageAudit {
   cves: string[];
 }
 
+export interface GitSyncInfo {
+  is_repo: boolean;
+  branch: string | null;
+  dirty_count: number;
+  ahead: number;
+  behind: number;
+  has_upstream: boolean;
+  remote_url: string | null;
+}
+
 export interface AgentAttachment {
   name: string;
   kind: "image" | "document" | "video";

@@ -135,6 +135,14 @@ export const gitPull = (projectId: string) => invoke<string>("git_pull", { proje
 export const gitSync = (projectId: string) => invoke<string>("git_sync", { projectId });
 export const deleteWorkspace = (workspaceId: string) =>
   invoke("delete_workspace", { workspaceId });
+/** Native folder picker (Tauri dialog); returns null in browser/cancelled. */
+export async function pickProjectFolder(): Promise<string | null> {
+  if (!inTauri()) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: true, multiple: false, title: "Select project folder" });
+  return typeof picked === "string" && picked ? picked : null;
+}
+
 export async function openExternal(url: string) {
   if (inTauri()) {
     const { openUrl } = await import("@tauri-apps/plugin-opener");
