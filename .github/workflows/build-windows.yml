@@ -1,0 +1,46 @@
+name: build-windows
+
+# Reusable signed Windows build (model: SNGLL-Labs/hippo-shift signed mode).
+# Updater artifacts are signed with TAURI_SIGNING_PRIVATE_KEY (repo secrets);
+# installers themselves are unsigned (no Authenticode cert) — integrity is
+# covered by the Cosign-signed SHA256SUMS in release.yml.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      release_id:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@1.101.0
+      - run: npm --prefix web ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ inputs.tag }}
+          releaseName: MeerkatGuard ${{ inputs.tag }}
+          releaseId: ${{ inputs.release_id }}
+          releaseDraft: true
+          includeUpdaterJson: true
+          projectPath: apps/desktop
+          args: --bundles nsis,msi

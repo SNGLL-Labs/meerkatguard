@@ -1,0 +1,51 @@
+name: build-macos
+
+# Reusable signed macOS builds for Apple Silicon AND Intel.
+# Updater artifacts signed with TAURI_SIGNING_PRIVATE_KEY; DMGs are not
+# Apple-notarized (no Developer ID cert) — same stance as Hippo Shift.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      release_id:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ matrix.target }}
+      - run: npm --prefix web ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ inputs.tag }}
+          releaseName: MeerkatGuard ${{ inputs.tag }}
+          releaseId: ${{ inputs.release_id }}
+          releaseDraft: true
+          includeUpdaterJson: true
+          projectPath: apps/desktop
+          args: --target ${{ matrix.target }} --bundles dmg
