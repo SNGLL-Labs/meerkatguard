@@ -52,6 +52,7 @@ export default function GuidePage() {
             <li><strong>Edit / view:</strong> inspect and change the audit prompt, pass/fail criteria and body; saving stores your override copy (builtins on disk are never modified).</li>
             <li><strong>Delete:</strong> removes a custom skill, or an override (which restores the builtin). Builtins themselves can only be disabled.</li>
             <li><strong>Create:</strong> write your own audit question at the bottom — it joins the list and Manual scans immediately.</li>
+            <li><strong>Organize &amp; filter:</strong> skills are grouped by category by default (collapsible headers, ordered critical→low inside each group). Filter by <strong>severity</strong> chips (critical / high / medium / low, with counts) and by <strong>category</strong> dropdown, search by text, and switch organization to <em>grouped by severity</em> or flat A–Z. When creating a skill, pick its severity with the pills and its category from the existing ones — or choose <em>+ New category…</em> to create a new group.</li>
           </ul>
         </Section>
 

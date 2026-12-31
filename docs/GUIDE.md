@@ -80,6 +80,12 @@ badges (`builtin` / `custom` / `override`), a **persisted enable/disable toggle*
 search, **Edit/view** (prompt, pass/fail criteria, body, deterministic checks; saving
 stores your override copy in the user skills folder), **Delete** (custom skills, or an
 override to restore the builtin), and a **create** form for your own audit questions.
+The list is **organized by category** by default (collapsible group headers with
+enabled/total counts, critical→low order inside each group) and can be re-organized to
+group by severity or flat A–Z. **Filters:** severity chips (critical/high/medium/low
+with counts), a category dropdown, and text search — combinable, with a clear-filters
+action. The create form offers severity pills and a category selector over the
+existing categories, plus *New category…* to start a new group.
 
 ### Execution Plan tab
 

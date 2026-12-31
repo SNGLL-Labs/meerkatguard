@@ -16,6 +16,9 @@ const SRC_CLS: Record<string, string> = {
   custom: "bg-[#FF6A00] text-white",
   override: "bg-amber-100 text-amber-700",
 };
+const SEV_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+const SEVERITIES = ["critical", "high", "medium", "low"];
+type GroupMode = "category" | "severity" | "az";
 
 interface SkillDetail {
   slug: string; title: string; category: string; severity_default: string;
@@ -26,6 +29,12 @@ interface SkillDetail {
 export default function SkillsPage() {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [search, setSearch] = useState("");
+  const [sevFilter, setSevFilter] = useState("all");
+  const [catFilter, setCatFilter] = useState("all");
+  const [groupMode, setGroupMode] = useState<GroupMode>("category");
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [catChoice, setCatChoice] = useState("__new__");
+  const [newCategory, setNewCategory] = useState("");
   const [msg, setMsg] = useState("");
   const [editing, setEditing] = useState<SkillDetail | null>(null);
   // create form
@@ -42,11 +51,67 @@ export default function SkillsPage() {
   }
   useEffect(() => { refresh(); }, []);
 
+  const categories = useMemo(
+    () => [...new Set(skills.map((s) => s.category))].sort((a, b) => a.localeCompare(b)),
+    [skills],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return q ? skills.filter((s) => `${s.slug} ${s.title} ${s.category}`.toLowerCase().includes(q)) : skills;
-  }, [skills, search]);
+    return skills.filter((s) =>
+      (sevFilter === "all" || s.severity_default === sevFilter) &&
+      (catFilter === "all" || s.category === catFilter) &&
+      (!q || `${s.slug} ${s.title} ${s.category}`.toLowerCase().includes(q)),
+    );
+  }, [skills, search, sevFilter, catFilter]);
+
+  const groups = useMemo(() => {
+    const bySev = (a: Skill, b: Skill) =>
+      (SEV_ORDER[a.severity_default] ?? 9) - (SEV_ORDER[b.severity_default] ?? 9) || a.slug.localeCompare(b.slug);
+    if (groupMode === "az") {
+      return [{ key: "__all", label: "All skills", items: [...filtered].sort((a, b) => a.slug.localeCompare(b.slug)) }];
+    }
+    const keyOf = groupMode === "category" ? (s: Skill) => s.category : (s: Skill) => s.severity_default;
+    const orderOf = groupMode === "category"
+      ? (k: string) => k.localeCompare(k)
+      : (k: string) => (SEV_ORDER[k] ?? 9);
+    const map = new Map<string, Skill[]>();
+    for (const s of filtered) {
+      const k = keyOf(s);
+      map.set(k, [...(map.get(k) ?? []), s]);
+    }
+    return [...map.entries()]
+      .sort(([a], [b]) => orderOf(a) - orderOf(b) || a.localeCompare(b))
+      .map(([key, items]) => ({ key, label: key, items: [...items].sort(bySev) }));
+  }, [filtered, groupMode]);
   const enabledCount = skills.filter((s) => s.enabled).length;
+
+  function toggleGroup(key: string) {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  }
+
+  function renderRow(s: Skill) {
+    return (
+      <div key={s.slug} className={`flex flex-wrap items-center gap-2 rounded-lg border bg-white px-3 py-2 shadow-sm ${s.enabled ? "border-slate-200" : "border-slate-200 opacity-60"}`}>
+        <label className="flex items-center gap-2" title={s.enabled ? "Disable skill" : "Enable skill"}>
+          <input type="checkbox" checked={s.enabled} onChange={() => toggle(s)} className="h-4 w-4 accent-[#FF6A00]" />
+        </label>
+        <span className="font-semibold">{s.slug}</span>
+        <span className="flex-1 text-sm text-slate-600">{s.title}</span>
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">{s.category}</span>
+        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${SEV_CLS[s.severity_default] ?? SEV_CLS.medium}`}>{s.severity_default}</span>
+        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${SRC_CLS[s.source] ?? SRC_CLS.builtin}`}>{s.source}</span>
+        <button onClick={() => openEdit(s.slug)} className="rounded-md bg-black px-2 py-1 text-xs font-semibold text-white">Edit / view</button>
+        {s.source !== "builtin" && (
+          <button onClick={() => doDelete(s)} className="rounded-md border border-red-200 bg-white px-2 py-1 text-xs text-red-600">Delete</button>
+        )}
+      </div>
+    );
+  }
 
   async function toggle(s: Skill) {
     const next = !s.enabled;
@@ -81,9 +146,10 @@ export default function SkillsPage() {
 
   async function doCreate() {
     try {
-      const slug = await createCustomSkill({ title, category, severity, llmPrompt: prompt, passCriteria: passC, failCriteria: failC });
-      setMsg(`Custom skill created: ${slug}.`);
-      setTitle(""); setPrompt(""); setPassC(""); setFailC("");
+      const effectiveCategory = catChoice === "__new__" ? (newCategory.trim() || "custom") : catChoice;
+      const slug = await createCustomSkill({ title, category: effectiveCategory, severity, llmPrompt: prompt, passCriteria: passC, failCriteria: failC });
+      setMsg(`Custom skill created: ${slug} (${effectiveCategory} · ${severity}).`);
+      setTitle(""); setPrompt(""); setPassC(""); setFailC(""); setNewCategory("");
       await refresh();
     } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
   }
@@ -111,28 +177,69 @@ export default function SkillsPage() {
       {msg && <p className="mt-3 rounded-md border border-slate-200 bg-white p-3 text-sm">{msg}</p>}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search skills (name, category)…" className="min-w-[260px] flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" />
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search skills (name, category)…" className="min-w-[220px] flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" />
+        <label className="text-sm text-slate-500">Category:
+          <select value={catFilter} onChange={(e) => setCatFilter(e.target.value)} className="ml-1 rounded-md border border-slate-300 bg-white px-2 py-2 text-sm">
+            <option value="all">All categories</option>
+            {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+        <label className="text-sm text-slate-500">Organize:
+          <select value={groupMode} onChange={(e) => setGroupMode(e.target.value as GroupMode)} className="ml-1 rounded-md border border-slate-300 bg-white px-2 py-2 text-sm">
+            <option value="category">Grouped by category</option>
+            <option value="severity">Grouped by severity</option>
+            <option value="az">Flat A–Z</option>
+          </select>
+        </label>
         <button onClick={refresh} className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm">Refresh</button>
       </div>
 
-      <div className="mt-3 grid gap-2">
-        {filtered.map((s) => (
-          <div key={s.slug} className={`flex flex-wrap items-center gap-2 rounded-lg border bg-white px-3 py-2 shadow-sm ${s.enabled ? "border-slate-200" : "border-slate-200 opacity-60"}`}>
-            <label className="flex items-center gap-2" title={s.enabled ? "Disable skill" : "Enable skill"}>
-              <input type="checkbox" checked={s.enabled} onChange={() => toggle(s)} className="h-4 w-4 accent-[#FF6A00]" />
-            </label>
-            <span className="font-semibold">{s.slug}</span>
-            <span className="flex-1 text-sm text-slate-600">{s.title}</span>
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">{s.category}</span>
-            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${SEV_CLS[s.severity_default] ?? SEV_CLS.medium}`}>{s.severity_default}</span>
-            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${SRC_CLS[s.source] ?? SRC_CLS.builtin}`}>{s.source}</span>
-            <button onClick={() => openEdit(s.slug)} className="rounded-md bg-black px-2 py-1 text-xs font-semibold text-white">Edit / view</button>
-            {s.source !== "builtin" && (
-              <button onClick={() => doDelete(s)} className="rounded-md border border-red-200 bg-white px-2 py-1 text-xs text-red-600">Delete</button>
-            )}
-          </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Severity:</span>
+        {["all", ...SEVERITIES].map((sev) => (
+          <button
+            key={sev}
+            onClick={() => setSevFilter(sev)}
+            className={`rounded-full px-3 py-1 text-xs font-semibold capitalize ${
+              sevFilter === sev
+                ? sev === "all" ? "bg-black text-white" : `${SEV_CLS[sev]} ring-2 ring-offset-1 ring-[#FF6A00]`
+                : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            {sev === "all" ? "All" : sev}
+            {sev !== "all" && <span className="ml-1 opacity-70">({skills.filter((s) => s.severity_default === sev).length})</span>}
+          </button>
         ))}
-        {filtered.length === 0 && <p className="text-sm text-slate-400">No skills match — clear the search or create one below.</p>}
+        <span className="ml-2 text-xs text-slate-400">
+          Showing <strong>{filtered.length}</strong> of {skills.length}
+          {(sevFilter !== "all" || catFilter !== "all" || search) && (
+            <button onClick={() => { setSevFilter("all"); setCatFilter("all"); setSearch(""); }} className="ml-2 font-semibold text-[#FF6A00] underline">Clear filters</button>
+          )}
+        </span>
+      </div>
+
+      <div className="mt-3 grid gap-4">
+        {groups.map((g) => {
+          const enabledInGroup = g.items.filter((s) => s.enabled).length;
+          const collapsed = collapsedGroups.has(g.key);
+          return (
+            <section key={g.key}>
+              {groupMode !== "az" && (
+                <button onClick={() => toggleGroup(g.key)} className="flex w-full items-center gap-2 rounded-lg bg-slate-100 px-3 py-1.5 text-left hover:bg-slate-200">
+                  <span>{collapsed ? "▸" : "▾"}</span>
+                  <span className="font-bold capitalize">{g.label}</span>
+                  <span className="text-xs text-slate-500">{enabledInGroup}/{g.items.length} enabled</span>
+                </button>
+              )}
+              {!collapsed && (
+                <div className="mt-2 grid gap-2">
+                  {[...g.items].map(renderRow)}
+                </div>
+              )}
+            </section>
+          );
+        })}
+        {filtered.length === 0 && <p className="text-sm text-slate-400">No skills match these filters — clear them or create one below.</p>}
       </div>
 
       {editing && (
@@ -175,12 +282,32 @@ export default function SkillsPage() {
         <h2 className="font-bold">Create a custom skill</h2>
         <p className="mt-1 text-sm text-slate-500">Your own audit question. It joins the list above immediately and runs like any other skill.</p>
         <div className="mt-3 grid gap-2">
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Skill title*" className={inputCls} />
-            <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Category" className={`${inputCls} w-40`} />
-            <select value={severity} onChange={(e) => setSeverity(e.target.value)} className={inputCls}>
-              <option>critical</option><option>high</option><option>medium</option><option>low</option>
-            </select>
+            <label className="text-sm text-slate-500">Category:
+              <select value={catChoice} onChange={(e) => setCatChoice(e.target.value)} className={`${inputCls} ml-1`}>
+                {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                <option value="custom">custom</option>
+                <option value="__new__">+ New category…</option>
+              </select>
+            </label>
+            {catChoice === "__new__" && (
+              <input value={newCategory} onChange={(e) => setNewCategory(e.target.value)} placeholder="New category name" className={`${inputCls} w-44`} />
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Severity:</span>
+            {SEVERITIES.map((sev) => (
+              <button
+                key={sev}
+                onClick={() => setSeverity(sev)}
+                className={`rounded-full px-3 py-1 text-xs font-bold capitalize ${
+                  severity === sev ? `${SEV_CLS[sev]} ring-2 ring-offset-1 ring-[#FF6A00]` : "border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                }`}
+              >
+                {sev}
+              </button>
+            ))}
           </div>
           <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} placeholder="Audit prompt: what exactly should be checked?…" className={inputCls} />
           <div className="flex flex-wrap gap-2">
