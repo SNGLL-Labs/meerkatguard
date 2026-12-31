@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { runLoadTest } from "@/lib/tauri";
+import { listProjects, runLoadTest, sendBottleneckToPlan } from "@/lib/tauri";
 import type { LoadBucket, LoadResult } from "@/lib/types";
 
 const PATTERNS = [
@@ -19,6 +19,7 @@ export default function LabPage() {
   const [result, setResult] = useState<LoadResult | null>(null);
   const [buckets, setBuckets] = useState<LoadBucket[]>([]);
   const [busy, setBusy] = useState(false);
+  const [bottleneckMsg, setBottleneckMsg] = useState("");
 
   async function start() {
     setBusy(true); setBuckets([]); setResult(null);
@@ -83,7 +84,21 @@ export default function LabPage() {
           <p>Completed: {result.total_requests} requests · {result.errors} errors · effective VUs {result.effective_virtual_users}
           {result.aborted_early ? " · aborted early (error-rate guard)" : ""}</p>
           <p className="mt-1 text-slate-400">p50 {result.p50_ms.toFixed(0)} ms · p95 {result.p95_ms.toFixed(0)} ms · p99 {result.p99_ms.toFixed(0)} ms</p>
-          <button className="mt-3 rounded-md bg-white/10 px-3 py-1.5">Send bottleneck to Execution Plan</button>
+          <button
+            onClick={async () => {
+              try {
+                const projects = await listProjects();
+                const pid = projects[0]?.id;
+                if (!pid) { setBottleneckMsg("No project found — add one in Project & Scan first."); return; }
+                const summary = `Load test ${result.total_requests} req against ${target}: p95 ${result.p95_ms.toFixed(0)} ms, p99 ${result.p99_ms.toFixed(0)} ms, error rate ${(result.error_rate * 100).toFixed(1)}%, effective VUs ${result.effective_virtual_users}, pattern ${pattern}. Investigate pooling/timeouts/slow queries accordingly.`;
+                const planId = await sendBottleneckToPlan(pid, summary);
+                setBottleneckMsg(`Bottleneck sent to Execution Plan ${planId} — review it in Project & Scan → Execution Plan.`);
+              } catch (e) {
+                setBottleneckMsg(e instanceof Error ? e.message : String(e));
+              }
+            }}
+            className="mt-3 rounded-md bg-white/10 px-3 py-1.5">Send bottleneck to Execution Plan</button>
+          {bottleneckMsg && <p className="mt-2">{bottleneckMsg}</p>}
         </div>
       )}
     </div>

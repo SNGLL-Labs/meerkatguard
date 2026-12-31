@@ -191,6 +191,64 @@ pub async fn run_install(
     Ok(status.code().unwrap_or(-1))
 }
 
+/// Start a detected service (Docker Desktop / Podman) without a shell.
+/// Returns a human-readable note on success; errors explain the manual step.
+pub async fn start_service(tool: &str) -> Result<String, String> {
+    let os = std::env::consts::OS;
+    let spawn_detached = |program: &str, args: &[&str]| -> Result<String, String> {
+        tokio::process::Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| format!("started {program} {}", args.join(" ")))
+            .map_err(|e| format!("failed to start {program}: {e}"))
+    };
+    match tool {
+        "docker" => match os {
+            "windows" => {
+                let exe = "C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe";
+                if std::path::Path::new(exe).exists() {
+                    spawn_detached(exe, &[])
+                } else {
+                    // Fallback: `docker desktop start` CLI (Docker Desktop 4.37+).
+                    spawn_detached("docker", &["desktop", "start"])
+                }
+            }
+            "macos" => spawn_detached("open", &["-a", "Docker"]),
+            _ => {
+                spawn_detached("systemctl", &["--user", "start", "docker"])
+                    .await_or_else_fallback("systemctl", &["start", "docker"])
+                    .await
+            }
+        },
+        "podman" => spawn_detached("podman", &["system", "service", "--time=0"]),
+        other => Err(format!("no start-service action for {other}")),
+    }
+}
+
+trait AwaitOrElseFallback {
+    async fn await_or_else_fallback(self, program: &str, args: &[&str]) -> Result<String, String>;
+}
+impl AwaitOrElseFallback for Result<String, String> {
+    async fn await_or_else_fallback(self, program: &str, args: &[&str]) -> Result<String, String> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(_) => tokio::process::Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(|_| format!("started {program} {}", args.join(" ")))
+                .map_err(|e| {
+                    format!("could not start service via systemctl ({e}); try: sudo systemctl start docker")
+                }),
+        }
+    }
+}
+
 pub fn os_info() -> (String, String) {
     (
         std::env::consts::OS.to_string(),

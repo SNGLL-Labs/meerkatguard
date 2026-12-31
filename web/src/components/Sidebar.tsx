@@ -4,10 +4,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const NAV = [
-  { href: "/system", label: "System Requirements", icon: "⚙" },
   { href: "/project", label: "Project & Scan", icon: "◎" },
   { href: "/lab", label: "Traffic & Stress Lab", icon: "▲" },
   { href: "/certify", label: "Certification", icon: "★" },
+  { href: "/history", label: "History", icon: "◷" },
+  { href: "/guide", label: "Guide", icon: "?" },
+  { href: "/system", label: "System Requirements", icon: "⚙" },
   { href: "/settings", label: "Settings", icon: "⚒" },
 ];
 
@@ -45,7 +47,7 @@ export default function Sidebar() {
           href={item.href}
           title={collapsed ? item.label : undefined}
           className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-slate-100 ${
-            path === item.href ? "bg-slate-100 font-semibold text-teal-700" : "text-slate-700"
+            path === item.href ? "bg-orange-50 font-semibold text-[#FF6A00]" : "text-slate-700"
           } ${collapsed ? "justify-center px-1" : ""}`}
         >
           <span aria-hidden>{item.icon}</span>

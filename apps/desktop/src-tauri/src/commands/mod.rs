@@ -433,6 +433,7 @@ pub struct CertificationDto {
     pub pillars: meerkat_core::certify::Pillars,
     pub ready: bool,
     pub report_md: String,
+    pub report_json: String,
     pub tree_hash: String,
 }
 
@@ -533,10 +534,14 @@ pub async fn evaluate_certification(
         &findings,
         &chrono::Utc::now().to_rfc3339(),
     );
+    let report_json = serde_json::to_string(&serde_json::json!({
+        "pillars": pillars, "tree_hash": tree, "ready": ready,
+        "findings": findings.iter().map(|f| serde_json::json!({
+            "skill": f.skill_slug, "verdict": f.verdict.as_str(), "title": f.title
+        })).collect::<Vec<_>>(),
+    }))
+    .unwrap_or_default();
     if ready {
-        let report_json =
-            serde_json::to_string(&serde_json::json!({"pillars": pillars, "tree_hash": tree}))
-                .unwrap_or_default();
         sqlx::query("INSERT INTO certifications(id,project_id,tree_hash,pillars_json,report_md,report_json,issued_at,skill_set_hash) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(project_id,tree_hash) DO UPDATE SET report_md=excluded.report_md, issued_at=excluded.issued_at")
             .bind(uuid::Uuid::new_v4().to_string()).bind(&project_id).bind(&tree)
             .bind(serde_json::to_string(&pillars).unwrap_or_default())
@@ -547,6 +552,7 @@ pub async fn evaluate_certification(
         pillars,
         ready,
         report_md,
+        report_json,
         tree_hash: tree,
     })
 }
@@ -814,6 +820,15 @@ pub async fn apply_plan(state: State<'_, AppState>, plan_id: String) -> Result<P
             new_content: r.try_get("new_content").map_err(|e| e.to_string())?,
             source: "plan".into(),
         };
+        if step.new_content.trim().is_empty() {
+            // Advisory steps (e.g. load-lab bottlenecks) carry no file change.
+            sqlx::query("UPDATE plan_steps SET status='skipped' WHERE id=?")
+                .bind(&step_id)
+                .execute(&pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            continue;
+        }
         let backup = meerkat_core::repair::apply_step(&root, &step).map_err(|e| e.to_string())?;
         sqlx::query("UPDATE plan_steps SET status='applied', backup_content=? WHERE id=?")
             .bind(&backup)
@@ -1225,6 +1240,180 @@ pub async fn agent_chat(
         .chat_json_messages(json_messages)
         .await
         .map_err(|e| e.to_string())
+}
+
+// --- History (audit trail) ---------------------------------------------------
+
+#[derive(Serialize)]
+pub struct HistoryEntry {
+    pub id: String,
+    pub kind: String,
+    pub summary: String,
+    pub created_at: String,
+    pub project_name: Option<String>,
+}
+
+#[tauri::command]
+pub async fn list_history(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<HistoryEntry>, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let rows = match &project_id {
+        Some(pid) => {
+            sqlx::query("SELECT h.id,h.kind,h.summary,h.created_at,p.name AS project_name FROM audit_history h LEFT JOIN projects p ON p.id=h.project_id WHERE h.project_id=? ORDER BY h.created_at DESC LIMIT 200")
+                .bind(pid).fetch_all(&pool).await
+        }
+        None => {
+            sqlx::query("SELECT h.id,h.kind,h.summary,h.created_at,p.name AS project_name FROM audit_history h LEFT JOIN projects p ON p.id=h.project_id ORDER BY h.created_at DESC LIMIT 200")
+                .fetch_all(&pool).await
+        }
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| HistoryEntry {
+            id: r.try_get("id").unwrap_or_default(),
+            kind: r.try_get("kind").unwrap_or_default(),
+            summary: r.try_get("summary").unwrap_or_default(),
+            created_at: r.try_get("created_at").unwrap_or_default(),
+            project_name: r.try_get("project_name").ok().flatten(),
+        })
+        .collect())
+}
+
+// --- System services ----------------------------------------------------------
+
+#[tauri::command]
+pub async fn start_service(state: State<'_, AppState>, tool: String) -> Result<String, String> {
+    require_unlocked(&state)?;
+    meerkat_core::system::start_service(&tool).await
+}
+
+// --- Load lab → Execution Plan ------------------------------------------------
+
+#[tauri::command]
+pub async fn send_bottleneck_to_plan(
+    state: State<'_, AppState>,
+    project_id: String,
+    summary: String,
+) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let scan_id =
+        sqlx::query("SELECT id FROM scan_runs WHERE project_id=? ORDER BY started_at DESC LIMIT 1")
+            .bind(&project_id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("run a scan first — the bottleneck step attaches to the latest scan")?
+            .try_get::<String, _>("id")
+            .map_err(|e| e.to_string())?;
+    let plan_id = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO execution_plans(id,scan_run_id,project_id,status,created_at) VALUES(?,?,?,'proposed',?)")
+        .bind(&plan_id).bind(&scan_id).bind(&project_id).bind(chrono::Utc::now().to_rfc3339())
+        .execute(&pool).await.map_err(|e| e.to_string())?;
+    sqlx::query("INSERT INTO plan_steps(id,plan_id,ord,title,rationale,diff_text,target_path,status,new_content) VALUES(?, ?,0,?,?, '', '(performance)', 'pending', '')")
+        .bind(uuid::Uuid::new_v4().to_string()).bind(&plan_id)
+        .bind("Performance bottleneck (from Load Lab)")
+        .bind(meerkat_core::security::redact_secrets(&summary))
+        .execute(&pool).await.map_err(|e| e.to_string())?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&project_id),
+        "plan",
+        &format!("bottleneck sent to plan {plan_id}: {summary}"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(plan_id)
+}
+
+// --- Docker test environments ---------------------------------------------------
+
+#[tauri::command]
+pub async fn start_test_container(
+    state: State<'_, AppState>,
+    project_id: String,
+    kind: String,
+    version: String,
+    host_port: u16,
+) -> Result<meerkat_core::docker::ContainerInfo, String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let pool = pool(&state)?;
+    let _root = project_root(&pool, &project_id).await?;
+    let port = if host_port == 0 {
+        meerkat_core::docker::default_port(&kind)
+    } else {
+        host_port
+    };
+    let env: Vec<(String, String)> = match kind.as_str() {
+        "postgres" => vec![
+            ("POSTGRES_PASSWORD".into(), "meerkat_test".into()),
+            ("POSTGRES_DB".into(), "meerkat_test".into()),
+        ],
+        "mysql" | "mariadb" => vec![
+            ("MYSQL_ROOT_PASSWORD".into(), "meerkat_test".into()),
+            ("MYSQL_DATABASE".into(), "meerkat_test".into()),
+        ],
+        "mongo" | "mongodb" => vec![
+            ("MONGO_INITDB_ROOT_USERNAME".into(), "meerkat".into()),
+            ("MONGO_INITDB_ROOT_PASSWORD".into(), "meerkat_test".into()),
+        ],
+        _ => vec![],
+    };
+    let short = project_id.chars().take(8).collect::<String>();
+    let spec = meerkat_core::docker::ServiceSpec {
+        kind: kind.clone(),
+        version: if version.trim().is_empty() {
+            "latest".into()
+        } else {
+            version
+        },
+        container_name: format!("meerkat-{short}-{kind}"),
+        host_port: port,
+        env,
+    };
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    let runtime_id = rt
+        .create_and_start(&spec)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("INSERT INTO containers(id,project_id,runtime_id,name,image,kind,host_port,state,managed_by_meerkat,created_at) VALUES(?,?,?,?,?,?,?,?,1,?)")
+        .bind(uuid::Uuid::new_v4().to_string()).bind(&project_id).bind(&runtime_id)
+        .bind(&spec.container_name).bind(meerkat_core::docker::default_image(&spec))
+        .bind(&kind).bind(port as i64).bind("running").bind(chrono::Utc::now().to_rfc3339())
+        .execute(&pool).await.map_err(|e| e.to_string())?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&project_id),
+        "docker",
+        &format!("started {} on port {port}", spec.container_name),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let image = meerkat_core::docker::default_image(&spec);
+    Ok(meerkat_core::docker::ContainerInfo {
+        id: runtime_id,
+        name: spec.container_name,
+        image,
+        state: "running".into(),
+        ports: vec![format!("127.0.0.1:{port}")],
+        managed_by_meerkat: true,
+    })
+}
+
+#[tauri::command]
+pub async fn stop_test_container(
+    state: State<'_, AppState>,
+    runtime_id: String,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    rt.stop(&runtime_id).await.map_err(|e| e.to_string())
 }
 
 // --- App self-update (signed Tauri updater) ---------------------------------

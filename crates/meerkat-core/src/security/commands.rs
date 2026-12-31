@@ -80,9 +80,15 @@ fn generic_tool_install(tool: &str) -> Result<CommandSpec> {
         // tool, brew/winget-or-dnf name (linux handled separately), label
         ("git", "git", "Git"),
         ("node", "node", "Node.js"),
+        ("npm", "node", "npm (via Node.js)"),
         ("pnpm", "pnpm", "pnpm"),
+        ("yarn", "yarn", "Yarn"),
+        ("bun", "bun", "Bun"),
         ("go", "go", "Go"),
         ("python3", "python", "Python 3"),
+        ("python", "python", "Python 3"),
+        ("rustup", "rustup", "Rust (rustup)"),
+        ("uv", "uv", "uv"),
     ];
     let pkg = packages
         .iter()

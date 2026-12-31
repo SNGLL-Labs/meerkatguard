@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { detectTools, installTool, listenEvent } from "@/lib/tauri";
+import { detectTools, installTool, listenEvent, startService } from "@/lib/tauri";
 import type { ToolStatus } from "@/lib/types";
 import LogConsole from "@/components/LogConsole";
 
@@ -52,7 +52,15 @@ export default function SystemPage() {
               <button onClick={() => install(t.id)} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Update</button>
             )}
             {t.found && t.service_running === false && (
-              <button onClick={() => install(t.id)} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Start Service</button>
+              <button onClick={async () => {
+                try {
+                  const note = await startService(t.id);
+                  setLog((l) => [...l, `$ ${note}`]);
+                } catch (e) {
+                  setLog((l) => [...l, `error: ${e instanceof Error ? e.message : e}`]);
+                }
+                setTimeout(refresh, 2500);
+              }} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Start Service</button>
             )}
           </div>
         ))}

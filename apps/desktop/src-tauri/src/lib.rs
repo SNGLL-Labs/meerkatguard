@@ -71,6 +71,11 @@ pub fn run() {
             commands::github_save_token,
             commands::github_push_fix,
             commands::agent_chat,
+            commands::list_history,
+            commands::start_service,
+            commands::send_bottleneck_to_plan,
+            commands::start_test_container,
+            commands::stop_test_container,
             commands::check_app_update,
         ])
         .run(tauri::generate_context!())

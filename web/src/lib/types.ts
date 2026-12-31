@@ -126,5 +126,6 @@ export interface ContainerInfo {
   name: string;
   image: string;
   state: string;
+  ports: string[];
   managed_by_meerkat: boolean;
 }

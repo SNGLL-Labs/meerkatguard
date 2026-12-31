@@ -12,7 +12,7 @@ body { background: #f8fafc; color: #0f172a; font-family: ui-sans-system, system-
 .text-slate-300 { color: #334155; }
 .text-slate-400 { color: #64748b; }
 .text-slate-500 { color: #64748b; }
-.text-ink { color: #04211d; }
+.text-ink { color: #ffffff; } /* text on intense-orange accent buttons */
 .border-white\/10 { border-color: rgba(15, 23, 42, 0.12); }
 .bg-white\/10 { background-color: rgba(15, 23, 42, 0.06); }
 .hover\:bg-white\/10:hover { background-color: rgba(15, 23, 42, 0.06); }

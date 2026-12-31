@@ -63,7 +63,7 @@ export default function SettingsPage() {
         <img src="/logo.png" alt="MeerkatGuard" className="h-14 w-14" />
         <div>
           <h1 className="text-2xl font-bold leading-tight">MeerkatGuard — Settings</h1>
-          <p className="text-sm text-slate-400">Todas las configuraciones de la app en un solo lugar.</p>
+          <p className="text-sm text-slate-400">All app configuration in one place.</p>
         </div>
       </div>
       {msg && <p className="mt-3 rounded-md bg-white/5 border border-white/10 p-3 text-sm">{msg}</p>}
@@ -71,16 +71,16 @@ export default function SettingsPage() {
       <section className="mt-5 rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
         <h2 className="font-semibold">Appearance</h2>
         <p className="mt-1 text-slate-500">
-          Tema: <strong>Claro</strong> (por defecto en MeerkatGuard). El menú lateral se puede colapsar con el botón
-          « de abajo a la izquierda (queda guardado), y el agente se abre/cierra desde el botón flotante inferior derecho.
+          Theme: <strong>Light</strong> (default in MeerkatGuard). Collapse/expand the sidebar with the « button at the
+          bottom left (your choice is saved), and open/close the agent from the floating button at the bottom right.
         </p>
       </section>
 
       <section className="mt-4 rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
-        <h2 className="font-semibold">MCP Server (para agentes externos)</h2>
+        <h2 className="font-semibold">MCP Server (for external agents)</h2>
         <p className="mt-1 text-slate-500">
-          El binario <code>meerkat-mcp</code> expone tus scans/hallazgos por Model Context Protocol (stdio).
-          Ejemplo de configuración para un cliente MCP:
+          The <code>meerkat-mcp</code> binary exposes your scans/findings over the Model Context Protocol (stdio).
+          Example client configuration:
         </p>
         <pre className="mt-2 overflow-auto rounded bg-slate-900 p-3 text-[11px] leading-relaxed text-slate-100">{`{
   "mcpServers": {
@@ -93,7 +93,7 @@ export default function SettingsPage() {
     }
   }
 }`}</pre>
-        <p className="mt-2 text-slate-500">Ver detalle completo en <code>docs/MCP.md</code> del repo.</p>
+        <p className="mt-2 text-slate-500">Full details in <code>docs/MCP.md</code> in the repo.</p>
       </section>
 
       <section className="mt-5 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
@@ -147,7 +147,7 @@ export default function SettingsPage() {
         <div>
           <p className="font-semibold">About MeerkatGuard v0.1.0</p>
           <p className="text-slate-500">
-            Auditor local de seguridad y escalabilidad — todo corre en tu máquina (SQLite local, Docker/CDP locales).
+            Local security &amp; scalability auditor — everything runs on your machine (local SQLite, Docker/CDP).
             Repo: <code>SNGLL-Labs/meerkatguard</code>.
           </p>
         </div>

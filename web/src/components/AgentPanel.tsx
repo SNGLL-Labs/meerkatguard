@@ -74,7 +74,7 @@ export default function AgentPanel() {
     }));
     const userMsg: Msg = {
       role: "user",
-      content: text || "(adjuntos)",
+      content: text || "(attachments)",
       attachments: attachments.map((a) => a.name),
     };
     const history = [...messages, userMsg].map((m) => ({ role: m.role, content: m.content }));
@@ -90,7 +90,7 @@ export default function AgentPanel() {
       setMessages((m) => [...m, {
         role: "assistant",
         content: err.includes("__demo__") || err.includes("not implemented")
-          ? "Modo navegador (sin backend Tauri): abrí la app de escritorio y configurá un proveedor en Settings para chatear con el agente."
+          ? "Browser mode (no Tauri backend): open the desktop app and configure a provider in Settings to chat with the agent."
           : `⚠️ ${err}`,
       }]);
     } finally {
@@ -102,7 +102,7 @@ export default function AgentPanel() {
     return (
       <button
         onClick={() => setOpen(true)}
-        className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-full bg-teal-600 px-4 py-2.5 font-semibold text-white shadow-lg hover:bg-teal-700"
+        className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-full bg-black px-4 py-2.5 font-semibold text-white shadow-lg hover:bg-neutral-800"
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo.png" alt="" className="h-6 w-6" /> Agent
@@ -123,7 +123,7 @@ export default function AgentPanel() {
                 key={m}
                 onClick={() => setMode(m)}
                 className={`rounded-full px-3 py-1 text-xs font-semibold capitalize ${
-                  mode === m ? "bg-teal-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  mode === m ? "bg-black text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                 }`}
               >
                 {m === "plan" ? "Plan" : "Build"}
@@ -136,21 +136,21 @@ export default function AgentPanel() {
 
       <p className="border-b border-slate-100 px-3 py-2 text-[11px] leading-snug text-slate-500">
         {mode === "plan"
-          ? "Plan: solo lectura — inspecciona y propone un Execution Plan. Nada se modifica desde acá."
-          : "Build: propone cambios concretos como Execution Plan; se aplican solo con tu aprobación en la pestaña Project."}
+          ? "Plan: read-only — inspects and proposes an Execution Plan. Nothing is modified from here."
+          : "Build: proposes concrete changes as an Execution Plan; they apply only with your approval in the Project tab."}
       </p>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-3">
         {messages.length === 0 && (
           <p className="text-sm text-slate-500">
-            Hablá con el agente de MeerkatGuard. Podés adjuntar imágenes (visión, si el modelo lo soporta),
-            documentos de texto (se envía un extracto como dato no confiable) y videos (se referencia el archivo).
-            Configurá el proveedor en <strong>Settings</strong> si todavía no lo hiciste.
+            Talk to the MeerkatGuard agent. You can attach images (vision, if the model supports it),
+            text documents (an excerpt is sent as untrusted data) and videos (referenced by name).
+            Configure your provider in <strong>Settings</strong> if you haven&apos;t yet.
           </p>
         )}
         {messages.map((m, i) => (
           <div key={i} className={`max-w-[92%] rounded-xl px-3 py-2 text-sm ${
-            m.role === "user" ? "ml-auto bg-teal-600 text-white" : "mr-auto bg-slate-100 text-slate-800"
+            m.role === "user" ? "ml-auto bg-black text-white" : "mr-auto bg-slate-100 text-slate-800"
           }`}>
             <div className="whitespace-pre-wrap">{m.content}</div>
             {m.attachments && m.attachments.length > 0 && (
@@ -162,7 +162,7 @@ export default function AgentPanel() {
             )}
           </div>
         ))}
-        {busy && <p className="text-xs text-slate-400">Agente pensando…</p>}
+        {busy && <p className="text-xs text-slate-400">Agent thinking…</p>}
       </div>
 
       {attachments.length > 0 && (
@@ -193,7 +193,7 @@ export default function AgentPanel() {
         />
         <button
           onClick={() => fileRef.current?.click()}
-          title="Adjuntar documento, imagen o video"
+          title="Attach document, image or video"
           className="rounded-md border border-slate-200 px-2.5 py-2 text-slate-600 hover:bg-slate-100"
         >
           📎
@@ -203,13 +203,13 @@ export default function AgentPanel() {
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
           rows={2}
-          placeholder={mode === "plan" ? "Pedile un plan… (Enter para enviar)" : "Pedile cambios concretos… (Enter para enviar)"}
-          className="flex-1 resize-none rounded-md border border-slate-300 px-2 py-2 text-sm focus:border-teal-500 focus:outline-none"
+          placeholder={mode === "plan" ? "Ask for a plan… (Enter to send)" : "Ask for concrete changes… (Enter to send)"}
+          className="flex-1 resize-none rounded-md border border-slate-300 px-2 py-2 text-sm focus:border-[#FF6A00] focus:outline-none"
         />
         <button
           onClick={send}
           disabled={busy}
-          className="rounded-md bg-teal-600 px-3 py-2 font-semibold text-white hover:bg-teal-700 disabled:opacity-40"
+          className="rounded-md bg-accent px-3 py-2 font-semibold text-white hover:opacity-90 disabled:opacity-40"
         >
           Send
         </button>

@@ -85,7 +85,7 @@ export const runLoadTest = (
 
 // --- Certification --------------------------------------------------------
 export const evaluateCertification = (projectId: string) =>
-  invoke<{ pillars: Pillars; ready: boolean; report_md: string }>("evaluate_certification", { projectId });
+  invoke<{ pillars: Pillars; ready: boolean; report_md: string; report_json: string }>("evaluate_certification", { projectId });
 
 // --- Execution Plan -------------------------------------------------------
 export const generatePlan = (projectId: string, scanRunId?: string) =>
@@ -114,6 +114,19 @@ export const githubPushFix = (projectId: string, planId: string, ownerRepo: stri
   invoke<{ branch: string; pr_url: string }>("github_push_fix", { projectId, planId, ownerRepo, baseBranch });
 export const checkAppUpdate = () =>
   invoke<{ available: boolean; version: string | null }>("check_app_update");
+
+// --- History / services / bottleneck / Docker ---------------------------------
+export const listHistory = (projectId?: string) =>
+  invoke<{ id: string; kind: string; summary: string; created_at: string; project_name: string | null }[]>(
+    "list_history", { projectId });
+export const startService = (tool: string) =>
+  invoke<string>("start_service", { tool });
+export const sendBottleneckToPlan = (projectId: string, summary: string) =>
+  invoke<string>("send_bottleneck_to_plan", { projectId, summary });
+export const startTestContainer = (projectId: string, kind: string, version: string, hostPort: number) =>
+  invoke<ContainerInfo>("start_test_container", { projectId, kind, version, hostPort });
+export const stopTestContainer = (runtimeId: string) =>
+  invoke("stop_test_container", { runtimeId });
 
 // --- Right-side Agent panel ---------------------------------------------------
 export const agentChat = (

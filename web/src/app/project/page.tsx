@@ -2,12 +2,16 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  addProject, applyPlan, auditPackages, generatePlan, getLatestPlan, listProjects, listSkills,
-  openPreview, previewDevtools, revertPlan, runHttpProbes, runScan, upgradePackages,
+  addProject, applyPlan, auditPackages, generatePlan, getLatestPlan, listContainers, listProjects, listSkills,
+  openPreview, previewDevtools, revertPlan, runHttpProbes, runScan, startTestContainer, stopTestContainer, upgradePackages,
 } from "@/lib/tauri";
-import type { Finding, PackageAudit, Plan, Project, ScanSummary, Skill } from "@/lib/types";
+import type { ContainerInfo, Finding, PackageAudit, Plan, Project, ScanSummary, Skill } from "@/lib/types";
 
-const TABS = ["Overview", "Scan", "Execution Plan", "Browser", "Packages"] as const;
+const TABS = ["Overview", "Scan", "Execution Plan", "Browser", "Packages", "Docker"] as const;
+const DOCKER_KINDS: [string, number][] = [
+  ["postgres", 5432], ["mysql", 3306], ["mariadb", 3306], ["mongo", 27017],
+  ["redis", 6379], ["valkey", 6379], ["nginx", 80], ["caddy", 2019],
+];
 
 function verdictColor(v: string) {
   return v === "pass" ? "text-emerald-300" : v === "fail" ? "text-danger" : v === "unknown" ? "text-warn" : "text-slate-400";
@@ -28,11 +32,48 @@ function ProjectInner() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [planMsg, setPlanMsg] = useState("");
   const [packages, setPackages] = useState<PackageAudit[]>([]);
+  const [dockerKind, setDockerKind] = useState("postgres");
+  const [dockerVersion, setDockerVersion] = useState("latest");
+  const [containers, setContainers] = useState<ContainerInfo[]>([]);
+  const [dockerMsg, setDockerMsg] = useState("");
 
   useEffect(() => {
     listProjects().then(setProjects).catch(() => {});
     listSkills().then((s) => { setSkills(s); setSelected(new Set(s.map((x) => x.slug))); }).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (tab === "Docker") refreshContainers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  async function refreshContainers() {
+    try { setContainers(await listContainers()); }
+    catch (e) { setDockerMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function doStartContainer() {
+    setDockerMsg("Starting container (pulling image if needed)…");
+    try {
+      const pid = projectId || projects[0]?.id || "demo";
+      const port = DOCKER_KINDS.find(([k]) => k === dockerKind)?.[1] ?? 0;
+      const c = await startTestContainer(pid, dockerKind, dockerVersion, port);
+      setDockerMsg(`Started ${c.name} (${c.image}) on ${c.ports.join(", ")}`);
+      await refreshContainers();
+    } catch (e) {
+      setDockerMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function doStopContainer(id: string) {
+    try {
+      await stopTestContainer(id);
+      setDockerMsg("Container stopped.");
+      await refreshContainers();
+    } catch (e) {
+      setDockerMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   async function doScan() {
     setBusy(true);
@@ -249,6 +290,39 @@ function ProjectInner() {
               </div>
             ))}
             {packages.length === 0 && <p className="text-slate-500">No audit yet — click Audit.</p>}
+          </div>
+        </div>
+      )}
+
+      {tab === "Docker" && (
+        <div className="mt-4 text-sm text-slate-300">
+          <p>Local test environments managed by MeerkatGuard (labelled containers, loopback ports only).
+          Pick a service and exact version, then Start. Databases get test credentials <code>meerkat_test</code> by default.</p>
+          <div className="mt-3 flex flex-wrap items-end gap-2">
+            <label>Service
+              <select value={dockerKind} onChange={(e) => setDockerKind(e.target.value)} className="ml-2 rounded-md bg-black/40 border border-white/10 px-2 py-1.5">
+                {DOCKER_KINDS.map(([k]) => <option key={k} value={k}>{k}</option>)}
+              </select>
+            </label>
+            <label>Version
+              <input value={dockerVersion} onChange={(e) => setDockerVersion(e.target.value)} placeholder="latest" className="ml-2 w-28 rounded-md bg-black/40 border border-white/10 px-2 py-1.5" />
+            </label>
+            <button onClick={doStartContainer} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink">Start container</button>
+            <button onClick={refreshContainers} className="rounded-md bg-white/10 px-3 py-2">Refresh list</button>
+          </div>
+          {dockerMsg && <p className="mt-2">{dockerMsg}</p>}
+          <div className="mt-3 grid gap-1">
+            {containers.map((c) => (
+              <div key={c.id} className="flex items-center gap-3 rounded-md border border-white/10 bg-panel px-3 py-2">
+                <span>{c.managed_by_meerkat ? "🛡" : "•"}</span>
+                <span className="flex-1">{c.name} <span className="text-slate-400">({c.image})</span></span>
+                <span className="text-xs text-slate-400">{c.state} {c.ports.join(" ")}</span>
+                {c.managed_by_meerkat && (
+                  <button onClick={() => doStopContainer(c.id)} className="rounded-md bg-white/10 px-2 py-1 text-xs">Stop</button>
+                )}
+              </div>
+            ))}
+            {containers.length === 0 && <p className="text-slate-500">No containers found (is Docker running? see System Requirements).</p>}
           </div>
         </div>
       )}

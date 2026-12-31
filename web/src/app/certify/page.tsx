@@ -14,6 +14,7 @@ const NAMES: [keyof Pillars, string][] = [
 export default function CertifyPage() {
   const [pillars, setPillars] = useState<Pillars | null>(null);
   const [report, setReport] = useState("");
+  const [reportJson, setReportJson] = useState("");
   const [error, setError] = useState("");
 
   async function evaluate() {
@@ -22,6 +23,7 @@ export default function CertifyPage() {
       const r = await evaluateCertification("demo");
       setPillars(r.pillars);
       setReport(r.report_md);
+      setReportJson(r.report_json);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Certification unavailable — run scan, browser tests, and a load test first.");
     }
@@ -50,6 +52,7 @@ export default function CertifyPage() {
               🏆 This app is ready for real production
               <div className="mt-2 flex gap-2">
                 <a className="rounded-md bg-white/10 px-3 py-1.5 text-sm" href={`data:text/markdown;charset=utf-8,${encodeURIComponent(report)}`} download="meerkatguard-certification.md">Download Markdown report</a>
+                <a className="rounded-md bg-white/10 px-3 py-1.5 text-sm" href={`data:application/json;charset=utf-8,${encodeURIComponent(reportJson)}`} download="meerkatguard-certification.json">Download JSON report</a>
               </div>
             </div>
           ) : (
