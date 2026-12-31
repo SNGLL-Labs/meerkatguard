@@ -1,7 +1,8 @@
 "use client";
 import { useState } from "react";
 import {
-  checkAppUpdate, githubPushFix, githubSaveToken, pinLock, saveAiProvider,
+  changePin, checkAppUpdate, githubImportRepo, githubListRepos, githubPushFix, githubSaveToken,
+  pinLock, saveAiProvider,
 } from "@/lib/tauri";
 
 export default function SettingsPage() {
@@ -16,6 +17,9 @@ export default function SettingsPage() {
   const [projectId, setProjectId] = useState("");
   const [planId, setPlanId] = useState("");
   const [updateMsg, setUpdateMsg] = useState("");
+  const [oldPin, setOldPin] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [repos, setRepos] = useState<{ full_name: string; name: string; html_url: string; private: boolean }[]>([]);
 
   async function saveProvider() {
     try {
@@ -125,13 +129,43 @@ export default function SettingsPage() {
             <input value={planId} onChange={(e) => setPlanId(e.target.value)} placeholder="plan id" className="flex-1 rounded-md bg-black/40 border border-white/10 px-2 py-2" />
           </div>
           <button onClick={pushFix} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink w-fit">Push fix branch + PR</button>
+          <div className="border-t border-slate-200 pt-3">
+            <p className="font-medium">Import a repository</p>
+            <button onClick={async () => {
+              try { setRepos(await githubListRepos()); }
+              catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+            }} className="mt-2 rounded-md bg-white/10 border border-slate-200 px-3 py-1.5 w-fit">List my repositories</button>
+            <div className="mt-2 grid gap-1">
+              {repos.map((r) => (
+                <div key={r.full_name} className="flex items-center gap-2 rounded bg-slate-50 px-2 py-1.5 text-xs">
+                  <span className="flex-1">{r.full_name} {r.private ? "(private)" : "(public)"}</span>
+                  <button onClick={async () => {
+                    try {
+                      const pid = await githubImportRepo("default", r.full_name);
+                      setMsg(`Imported ${r.full_name} as project ${pid}.`);
+                    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+                  }} className="rounded bg-accent px-2 py-1 font-semibold text-white">Import</button>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 
       <section className="mt-4 rounded-lg border border-white/10 bg-panel p-4 text-sm">
         <h2 className="font-semibold">PIN security</h2>
         <p className="mt-1 text-slate-400">Auto-lock wipes the in-memory unlock key after 15 minutes of inactivity.</p>
-        <button onClick={() => { pinLock(); location.href = "/lock"; }} className="mt-3 rounded-md bg-white/10 px-3 py-1.5">Lock now</button>
+        <div className="mt-3 grid max-w-sm gap-2">
+          <input type="password" value={oldPin} onChange={(e) => setOldPin(e.target.value)} placeholder="Current PIN" className="rounded-md bg-black/40 border border-white/10 px-2 py-2" />
+          <input type="password" value={newPin} onChange={(e) => setNewPin(e.target.value)} placeholder="New PIN (4-12 alphanumeric)" className="rounded-md bg-black/40 border border-white/10 px-2 py-2" />
+          <div className="flex gap-2">
+            <button onClick={async () => {
+              try { await changePin(oldPin, newPin); setOldPin(""); setNewPin(""); setMsg("PIN changed."); }
+              catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+            }} className="rounded-md bg-accent px-3 py-1.5 font-semibold text-ink">Change PIN</button>
+            <button onClick={() => { pinLock(); location.href = "/lock"; }} className="rounded-md bg-white/10 px-3 py-1.5 border border-slate-200">Lock now</button>
+          </div>
+        </div>
       </section>
 
       <section className="mt-4 rounded-lg border border-white/10 bg-panel p-4 text-sm">

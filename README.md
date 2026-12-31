@@ -16,7 +16,7 @@ proxy → package audit (registries + OSV CVEs) → 5-pillar `Ready for Real Pro
 certification. MCP server (`meerkat-mcp`) included. Remaining ops tasks: add the
 updater signing secrets to GitHub Actions (see `.github/workflows/release.yml`) and
 real repo push/PR flow is implemented in-app via keychain-stored tokens.
-Complete user guide (section by section, in Spanish): [`docs/GUIA.md`](docs/GUIA.md) and the in-app **Guide** page.
+Complete user guide (section by section): [`docs/GUIDE.md`](docs/GUIDE.md) and the in-app **Guide** page.
 
 ## Layout
 

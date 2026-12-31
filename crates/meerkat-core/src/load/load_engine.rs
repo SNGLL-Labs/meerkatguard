@@ -21,6 +21,9 @@ pub struct LoadConfig {
     pub duration_secs: u64,
     pub target_url: String,
     pub chaos: bool,
+    /// Docker container ids whose CPU/RAM stats are sampled into buckets.
+    #[serde(default)]
+    pub container_ids: Vec<String>,
     /// Abort if error rate (5xx+network) exceeds this for 10s. Default 0.5.
     #[serde(default = "default_err_abort")]
     pub err_abort_rate: f64,
@@ -56,6 +59,10 @@ pub struct LoadBucket {
     pub p95_ms: f64,
     pub p99_ms: f64,
     pub err_rate: f64,
+    #[serde(default)]
+    pub cpu_pct: f64,
+    #[serde(default)]
+    pub mem_bytes: u64,
 }
 
 /// Validate a load target (plan D8): loopback/container hosts pass silently;
@@ -144,6 +151,56 @@ struct Shared {
     total: AtomicU64,
     statuses: Arc<std::sync::Mutex<BTreeMap<String, u64>>>,
     stop: AtomicBool,
+    cpu_milli: AtomicU64,
+    mem_bytes: AtomicU64,
+}
+
+/// Poll Bollard stats for the given containers once per second and publish
+/// summed CPU% (milli-percent) + memory bytes into `shared`. Best-effort:
+/// any Docker error simply leaves the last values (or zeroes).
+#[cfg(feature = "docker")]
+fn spawn_stats_poller(
+    ids: Vec<String>,
+    shared: Arc<Shared>,
+    stop: Arc<AtomicBool>,
+) -> tokio::task::AbortHandle {
+    let handle = tokio::spawn(async move {
+        use futures_util::StreamExt;
+        let Ok(docker) = bollard::Docker::connect_with_local_defaults() else {
+            return;
+        };
+        let mut prev: std::collections::HashMap<String, (u64, u64)> = Default::default();
+        while !stop.load(Ordering::Relaxed) {
+            let mut cpu_milli: u64 = 0;
+            let mut mem: u64 = 0;
+            for id in &ids {
+                let opts = bollard::container::StatsOptions {
+                    stream: false,
+                    one_shot: true,
+                };
+                let mut stream = docker.stats(id, Some(opts));
+                if let Some(Ok(stats)) = stream.next().await {
+                    let cpu = &stats.cpu_stats;
+                    mem += stats.memory_stats.usage.unwrap_or(0);
+                    let total = cpu.cpu_usage.total_usage;
+                    let system = cpu.system_cpu_usage.unwrap_or(0);
+                    let online = cpu.online_cpus.unwrap_or(1) as f64;
+                    if let Some((pt, ps)) = prev.get(id) {
+                        let (dc, ds) = (total.saturating_sub(*pt), system.saturating_sub(*ps));
+                        if ds > 0 && dc > 0 {
+                            let pct = (dc as f64 / ds as f64) * online * 100.0;
+                            cpu_milli += (pct * 1000.0) as u64;
+                        }
+                    }
+                    prev.insert(id.clone(), (total, system));
+                }
+            }
+            shared.cpu_milli.store(cpu_milli, Ordering::Relaxed);
+            shared.mem_bytes.store(mem, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    handle.abort_handle()
 }
 
 impl Shared {
@@ -365,7 +422,23 @@ pub async fn run_load_test(
         total: AtomicU64::new(0),
         statuses: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
         stop: AtomicBool::new(false),
+        cpu_milli: AtomicU64::new(0),
+        mem_bytes: AtomicU64::new(0),
     });
+
+    #[cfg(feature = "docker")]
+    let stats_handle = if config.container_ids.is_empty() {
+        None
+    } else {
+        Some(spawn_stats_poller(
+            config.container_ids.clone(),
+            shared.clone(),
+            stop_flag.clone(),
+        ))
+    };
+    #[cfg(not(feature = "docker"))]
+    let stats_handle: Option<tokio::task::AbortHandle> = None;
+    let _ = &stats_handle;
 
     let start = Instant::now();
     let duration = Duration::from_secs(config.duration_secs.max(1));
@@ -428,6 +501,8 @@ pub async fn run_load_test(
                 } else {
                     0.0
                 },
+                cpu_pct: shared.cpu_milli.load(Ordering::Relaxed) as f64 / 1000.0,
+                mem_bytes: shared.mem_bytes.load(Ordering::Relaxed),
             };
             // Early abort: sustained high error rate.
             if bucket.err_rate > config.err_abort_rate && total > 1000 {
@@ -448,6 +523,9 @@ pub async fn run_load_test(
         let _ = h.await;
     }
     if let Some(h) = chaos_handle {
+        h.abort();
+    }
+    if let Some(h) = stats_handle {
         h.abort();
     }
 

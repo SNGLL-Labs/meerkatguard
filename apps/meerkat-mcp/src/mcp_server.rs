@@ -73,6 +73,15 @@ impl McpServer {
             obj("run_rescan", "[write] Re-run the deterministic security scan for a project on disk. Requires MEERKATGUARD_MCP_ALLOW_WRITE=1 and an unlocked session.", json!({
                 "project_root": {"type": "string"}
             }), &[]),
+            obj("start_test_container", "[write] Start a MeerkatGuard-managed test container (postgres/mysql/mariadb/mongo/redis/valkey/nginx/caddy) via Docker. Requires MEERKATGUARD_MCP_ALLOW_WRITE=1.", json!({
+                "kind": {"type": "string"},
+                "version": {"type": "string"},
+                "host_port": {"type": "integer"},
+                "project_id": {"type": "string"}
+            }), &["kind"]),
+            obj("stop_test_container", "[write] Stop a test container by id/name. Requires MEERKATGUARD_MCP_ALLOW_WRITE=1.", json!({
+                "container_id": {"type": "string"}
+            }), &["container_id"]),
         ])
     }
 
@@ -269,6 +278,80 @@ impl McpServer {
                     "tree_hash": meerkat_core::projects::tree_hash(&root),
                     "findings": summary,
                 }))
+            }
+            "start_test_container" => {
+                if !self.allow_write {
+                    return Err("write tools disabled: set MEERKATGUARD_MCP_ALLOW_WRITE=1".into());
+                }
+                use meerkat_core::docker::ContainerRuntime;
+                let kind = args
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .ok_or("kind required")?
+                    .to_string();
+                let version = args
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("latest")
+                    .to_string();
+                let host_port = args.get("host_port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+                let port = if host_port == 0 {
+                    meerkat_core::docker::default_port(&kind)
+                } else {
+                    host_port
+                };
+                let pid_short = args
+                    .get("project_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("mcp")
+                    .chars()
+                    .take(8)
+                    .collect::<String>();
+                let env: Vec<(String, String)> = match kind.as_str() {
+                    "postgres" => vec![
+                        ("POSTGRES_PASSWORD".into(), "meerkat_test".into()),
+                        ("POSTGRES_DB".into(), "meerkat_test".into()),
+                    ],
+                    "mysql" | "mariadb" => vec![
+                        ("MYSQL_ROOT_PASSWORD".into(), "meerkat_test".into()),
+                        ("MYSQL_DATABASE".into(), "meerkat_test".into()),
+                    ],
+                    "mongo" | "mongodb" => vec![
+                        ("MONGO_INITDB_ROOT_USERNAME".into(), "meerkat".into()),
+                        ("MONGO_INITDB_ROOT_PASSWORD".into(), "meerkat_test".into()),
+                    ],
+                    _ => vec![],
+                };
+                let spec = meerkat_core::docker::ServiceSpec {
+                    kind: kind.clone(),
+                    version,
+                    container_name: format!("meerkat-{pid_short}-{kind}"),
+                    host_port: port,
+                    env,
+                };
+                let rt =
+                    meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+                let id = rt
+                    .create_and_start(&spec)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(
+                    json!({"container_id": id, "name": spec.container_name, "kind": kind, "host_port": port}),
+                )
+            }
+            "stop_test_container" => {
+                if !self.allow_write {
+                    return Err("write tools disabled: set MEERKATGUARD_MCP_ALLOW_WRITE=1".into());
+                }
+                use meerkat_core::docker::ContainerRuntime;
+                let id = args
+                    .get("container_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("container_id required")?;
+                let rt =
+                    meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+                rt.stop(id).await.map_err(|e| e.to_string())?;
+                Ok(json!({"stopped": id}))
             }
             other => Err(format!("unknown tool: {other}")),
         }

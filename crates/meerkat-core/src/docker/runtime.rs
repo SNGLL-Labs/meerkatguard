@@ -251,6 +251,69 @@ impl ContainerRuntime for BollardRuntime {
     }
 }
 
+#[cfg(feature = "docker")]
+impl BollardRuntime {
+    /// Run a command inside a container (argv, no shell unless the caller
+    /// explicitly passes ["sh","-c",...]). Returns combined stdout+stderr.
+    /// Used by seeding (psql/mysql clients) on MeerkatGuard-managed containers.
+    pub async fn exec_in_container(&self, container: &str, cmd: Vec<String>) -> Result<String> {
+        use bollard::exec::{CreateExecOptions, StartExecOptions};
+        #[allow(unused_imports)]
+        use futures_util::StreamExt;
+        let created = self
+            .docker
+            .create_exec(
+                container,
+                CreateExecOptions {
+                    attach_stdout: Some(true),
+                    attach_stderr: Some(true),
+                    cmd: Some(cmd),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| MeerkatError::Db(e.to_string()))?;
+        let results = self
+            .docker
+            .start_exec(&created.id, None::<StartExecOptions>)
+            .await
+            .map_err(|e| MeerkatError::Db(e.to_string()))?;
+        let mut stream = match results {
+            bollard::exec::StartExecResults::Attached { output, .. } => output,
+            bollard::exec::StartExecResults::Detached => {
+                return Err(MeerkatError::Db("exec started detached".into()))
+            }
+        };
+        let mut out = String::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(frame) => {
+                    let bytes = frame.into_bytes();
+                    out.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                Err(e) => return Err(MeerkatError::Db(e.to_string())),
+            }
+        }
+        let info = self
+            .docker
+            .inspect_exec(&created.id)
+            .await
+            .map_err(|e| MeerkatError::Db(e.to_string()))?;
+        if let Some(code) = info.exit_code {
+            if code != 0 {
+                return Err(MeerkatError::Db(format!(
+                    "exec exited {code}: {}",
+                    crate::security::redact_secrets(&out)
+                        .chars()
+                        .take(400)
+                        .collect::<String>()
+                )));
+            }
+        }
+        Ok(crate::security::redact_secrets(&out))
+    }
+}
+
 /// Podman: detection only in v1 (plan D4). Operations return a clear error
 /// pointing at the Docker-compatible socket as the integration path.
 pub struct PodmanRuntime;

@@ -78,7 +78,7 @@ export const runHttpProbes = (targetUrl: string) =>
 
 // --- Load lab -------------------------------------------------------------
 export const runLoadTest = (
-  config: { pattern: string; virtual_users: number; duration_secs: number; target_url: string; chaos: boolean; path?: string },
+  config: { pattern: string; virtual_users: number; duration_secs: number; target_url: string; chaos: boolean; path?: string; container_ids?: string[] },
   onBucket: (b: unknown) => void,
 ) =>
   invoke<LoadResult>("run_load_test", { config, projectId: "demo" }).then((r) => r);
@@ -133,7 +133,25 @@ export const agentChat = (
   messages: { role: string; content: string }[],
   mode: "plan" | "build",
   attachments: { name: string; kind: string; text_excerpt?: string; data_url?: string }[],
-) => invoke<string>("agent_chat", { messages, mode, attachments });
+  projectId?: string,
+) => invoke<string>("agent_chat", { messages, mode, attachments, projectId });
+
+// --- Custom skills / PIN change / GitHub import / CDP / seeding ------------------
+export const getSkill = (slug: string) => invoke<Record<string, unknown>>("get_skill", { slug });
+export const createCustomSkill = (v: { title: string; category: string; severity: string; llmPrompt: string; passCriteria: string; failCriteria: string }) =>
+  invoke<string>("create_custom_skill", v);
+export const saveSkillBody = (slug: string, fullText: string) =>
+  invoke("save_skill_body", { slug, fullText });
+export const changePin = (oldPin: string, newPin: string) =>
+  invoke("change_pin", { oldPin, newPin });
+export const githubListRepos = () =>
+  invoke<{ full_name: string; name: string; html_url: string; private: boolean }[]>("github_list_repos");
+export const githubImportRepo = (workspaceId: string, fullName: string) =>
+  invoke<string>("github_import_repo", { workspaceId, fullName });
+export const runBrowserFlow = (projectId: string, targetUrl: string) =>
+  invoke<Record<string, unknown>>("run_browser_flow", { projectId, targetUrl });
+export const seedTestContainer = (projectId: string, runtimeId: string, kind: string, table: string, columnsCsv: string, rows: number) =>
+  invoke<string>("seed_test_container", { projectId, runtimeId, kind, table, columnsCsv, rows });
 
 export { inTauri };
 export type { Finding };

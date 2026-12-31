@@ -8,6 +8,8 @@ pub struct AppState {
     pub pool: Mutex<Option<sqlx::SqlitePool>>,
     pub pin_lock: Mutex<meerkat_core::security::PinLock>,
     pub skills_dir: Mutex<Option<PathBuf>>,
+    pub user_skills_dir: Mutex<Option<PathBuf>>,
+    pub data_dir: Mutex<Option<PathBuf>>,
 }
 
 fn pool(state: &AppState) -> Result<sqlx::SqlitePool, String> {
@@ -35,6 +37,46 @@ fn skills_dir(state: &AppState) -> Result<PathBuf, String> {
         .unwrap()
         .clone()
         .ok_or_else(|| "skills directory not found (set MEERKATGUARD_SKILLS)".to_string())
+}
+
+/// Builtin skills merged with user overrides (user file wins per slug).
+fn load_all_skills(state: &AppState) -> Result<Vec<meerkat_core::skills::Skill>, String> {
+    let mut by_slug: std::collections::HashMap<String, meerkat_core::skills::Skill> =
+        Default::default();
+    for s in meerkat_core::skills::load_skills(&skills_dir(state)?).map_err(|e| e.to_string())? {
+        by_slug.insert(s.meta.slug.clone(), s);
+    }
+    if let Some(user_dir) = state.user_skills_dir.lock().unwrap().clone() {
+        if user_dir.exists() {
+            if let Ok(user_skills) = meerkat_core::skills::load_skills(&user_dir) {
+                for s in user_skills {
+                    by_slug.insert(s.meta.slug.clone(), s);
+                }
+            }
+        }
+    }
+    let mut all: Vec<_> = by_slug.into_values().collect();
+    all.sort_by(|a, b| a.meta.slug.cmp(&b.meta.slug));
+    Ok(all)
+}
+
+fn user_skills_dir(state: &AppState) -> Result<PathBuf, String> {
+    let dir = state
+        .user_skills_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("user skills directory unavailable")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 80
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 #[derive(Serialize)]
@@ -227,8 +269,7 @@ pub struct SkillDto {
 #[tauri::command]
 pub async fn list_skills(state: State<'_, AppState>) -> Result<Vec<SkillDto>, String> {
     require_unlocked(&state)?;
-    let dir = skills_dir(&state)?;
-    let skills = meerkat_core::skills::load_skills(&dir).map_err(|e| e.to_string())?;
+    let skills = load_all_skills(&state)?;
     Ok(skills
         .into_iter()
         .map(|s| SkillDto {
@@ -269,8 +310,7 @@ pub async fn run_scan(
         None => return Err(format!("project {project_id} not found — add it first")),
     };
     let root = Path::new(&root_path);
-    let dir = skills_dir(&state)?;
-    let all = meerkat_core::skills::load_skills(&dir).map_err(|e| e.to_string())?;
+    let all = load_all_skills(&state)?;
     let selected: Vec<_> = all
         .into_iter()
         .map(|s| {
@@ -1153,6 +1193,7 @@ pub async fn agent_chat(
     messages: Vec<AgentChatMessage>,
     mode: String,
     attachments: Vec<AgentAttachment>,
+    project_id: Option<String>,
 ) -> Result<String, String> {
     require_unlocked(&state)?;
     if messages.is_empty() {
@@ -1200,6 +1241,39 @@ pub async fn agent_chat(
         "type": "text",
         "text": format!("{transcript}\n\nMode instruction: {mode_instruction}")
     })];
+    // Per-project context from local SQLite (latest scan findings + stack).
+    if let Some(pid) = &project_id {
+        if let Ok(Some(proj)) =
+            sqlx::query("SELECT name,stack_json FROM projects WHERE id=?")
+                .bind(pid)
+                .fetch_optional(&pool)
+                .await
+        {
+            let stack: String = proj.try_get("stack_json").unwrap_or_default();
+            let fail_rows = sqlx::query(
+                "SELECT f.title FROM findings f JOIN scan_runs s ON s.id=f.scan_run_id WHERE s.project_id=? AND f.verdict='fail' ORDER BY f.skill_slug LIMIT 10",
+            )
+            .bind(pid)
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default();
+            let fails: Vec<String> = fail_rows
+                .iter()
+                .map(|r| r.try_get::<String, _>("title").unwrap_or_default())
+                .collect();
+            let fails_text = if fails.is_empty() {
+                "(none)".to_string()
+            } else {
+                fails.join("\n")
+            };
+            parts.push(serde_json::json!({
+                "type": "text",
+                "text": format!(
+                    "Local project context (MeerkatGuard SQLite): stack={stack}\nLatest failing findings:\n{fails_text}"
+                )
+            }));
+        }
+    }
     for att in &attachments {
         match att.kind.as_str() {
             "image" => {
@@ -1240,6 +1314,419 @@ pub async fn agent_chat(
         .chat_json_messages(json_messages)
         .await
         .map_err(|e| e.to_string())
+}
+
+// --- Custom skills (create / view / edit) -------------------------------------
+
+#[derive(Serialize)]
+pub struct SkillDetailDto {
+    pub slug: String,
+    pub title: String,
+    pub category: String,
+    pub severity_default: String,
+    pub deterministic_checks: Vec<String>,
+    pub llm_prompt: String,
+    pub pass_criteria: String,
+    pub fail_criteria: String,
+    pub body: String,
+}
+
+#[tauri::command]
+pub async fn get_skill(state: State<'_, AppState>, slug: String) -> Result<SkillDetailDto, String> {
+    require_unlocked(&state)?;
+    let s = load_all_skills(&state)?
+        .into_iter()
+        .find(|s| s.meta.slug == slug)
+        .ok_or_else(|| format!("skill {slug} not found"))?;
+    Ok(SkillDetailDto {
+        slug: s.meta.slug.clone(),
+        title: s.meta.title.clone(),
+        category: s.meta.category.clone(),
+        severity_default: s.meta.severity_default.clone(),
+        deterministic_checks: s.meta.deterministic_checks.clone(),
+        llm_prompt: s.meta.llm_prompt.clone(),
+        pass_criteria: s.meta.pass_criteria.clone(),
+        fail_criteria: s.meta.fail_criteria.clone(),
+        body: s.body.clone(),
+    })
+}
+
+fn slugify(title: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in title.to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.trim_matches('-').chars().take(60).collect()
+}
+
+fn yaml_block(s: &str) -> String {
+    if s.is_empty() {
+        return "  ".to_string();
+    }
+    s.lines()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tauri::command]
+pub async fn create_custom_skill(
+    state: State<'_, AppState>,
+    title: String,
+    category: String,
+    severity: String,
+    llm_prompt: String,
+    pass_criteria: String,
+    fail_criteria: String,
+) -> Result<String, String> {
+    require_unlocked(&state)?;
+    if title.trim().is_empty() {
+        return Err("title is required".into());
+    }
+    let dir = user_skills_dir(&state)?;
+    let base = slugify(&title);
+    if base.is_empty() {
+        return Err("title must contain letters/numbers".into());
+    }
+    let mut slug = base.clone();
+    let mut n = 2;
+    while dir.join(format!("{slug}.md")).exists() {
+        slug = format!("{base}-{n}");
+        n += 1;
+    }
+    let severity = if severity.is_empty() {
+        "medium".to_string()
+    } else {
+        severity
+    };
+    let category = if category.trim().is_empty() {
+        "custom".to_string()
+    } else {
+        category
+    };
+    let text = format!(
+        "---\nslug: {slug}\ntitle: {title}\ncategory: {category}\nseverity_default: {severity}\napplies_when: always\ndeterministic_checks: []\nllm_prompt: |\n{}\npass_criteria: |\n{}\nfail_criteria: |\n{}\n---\n\n# {title}\n\n{llm_prompt}\n",
+        yaml_block(&llm_prompt),
+        yaml_block(&pass_criteria),
+        yaml_block(&fail_criteria),
+    );
+    // Validate before writing (strict frontmatter contract).
+    meerkat_core::skills::parse_skill(&text, &slug).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{slug}.md")), text).map_err(|e| e.to_string())?;
+    Ok(slug)
+}
+
+#[tauri::command]
+pub async fn save_skill_body(
+    state: State<'_, AppState>,
+    slug: String,
+    full_text: String,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
+    if !valid_slug(&slug) {
+        return Err("invalid slug".into());
+    }
+    // Validate the edited file parses and matches the slug.
+    let parsed = meerkat_core::skills::parse_skill(&full_text, &slug).map_err(|e| e.to_string())?;
+    if parsed.meta.slug != slug {
+        return Err(format!(
+            "frontmatter slug {} does not match {slug}",
+            parsed.meta.slug
+        ));
+    }
+    let dir = user_skills_dir(&state)?;
+    std::fs::write(dir.join(format!("{slug}.md")), full_text).map_err(|e| e.to_string())
+}
+
+// --- PIN change -----------------------------------------------------------------
+
+#[tauri::command]
+pub async fn change_pin(
+    state: State<'_, AppState>,
+    old_pin: String,
+    new_pin: String,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT argon2_phc FROM pin_config WHERE id=1")
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("PIN not configured")?;
+    let phc: String = row.try_get("argon2_phc").map_err(|e| e.to_string())?;
+    if !meerkat_core::security::pin::verify_pin(&old_pin, &phc) {
+        return Err("current PIN is incorrect".into());
+    }
+    let new_phc = meerkat_core::security::pin::hash_pin(&new_pin).map_err(|e| e.to_string())?;
+    let mut salt_bytes = [0u8; 16];
+    {
+        use rand::RngCore;
+        rand::thread_rng().fill_bytes(&mut salt_bytes);
+    }
+    let wrapping = meerkat_core::security::Vault::derive_wrapping_key(&new_pin, &salt_bytes);
+    let mut dek = [0u8; 32];
+    {
+        use rand::RngCore;
+        rand::thread_rng().fill_bytes(&mut dek);
+    }
+    let (nonce, wrapped) =
+        meerkat_core::security::Vault::encrypt(&wrapping, &dek).map_err(|e| e.to_string())?;
+    let mut stored = nonce;
+    stored.extend_from_slice(&wrapped);
+    sqlx::query("UPDATE pin_config SET argon2_phc=?, salt=?, wrapped_dek=?, failed_attempts=0, locked_until=NULL WHERE id=1")
+        .bind(&new_phc)
+        .bind(hex::encode(salt_bytes))
+        .bind(stored)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// --- GitHub: list + import repositories -------------------------------------------
+
+#[tauri::command]
+pub async fn github_list_repos(
+    state: State<'_, AppState>,
+) -> Result<Vec<meerkat_core::github::GithubRepo>, String> {
+    require_unlocked(&state)?;
+    let token = meerkat_core::security::Vault::new("MeerkatGuard")
+        .read_keychain("github")
+        .map_err(|e| e.to_string())?
+        .filter(|t| !t.is_empty())
+        .ok_or("no GitHub token stored — save one in Settings first")?;
+    meerkat_core::github::GithubClient::new(token)
+        .list_repos()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn github_import_repo(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    full_name: String,
+) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let (owner, repo) =
+        meerkat_core::github::validate_owner_repo(&full_name).map_err(|e| e.to_string())?;
+    let _ = owner;
+    let data_dir = state
+        .data_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("app data directory unavailable")?;
+    let parent = data_dir.join("imports");
+    std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+    let target = parent.join(&repo);
+    if target.exists() {
+        return Err(format!("already imported at {}", target.display()));
+    }
+    let token = meerkat_core::security::Vault::new("MeerkatGuard")
+        .read_keychain("github")
+        .ok()
+        .flatten()
+        .filter(|t| !t.is_empty());
+    let url = match &token {
+        Some(t) => format!("https://x-access-token:{t}@github.com/{full_name}.git"),
+        None => format!("https://github.com/{full_name}.git"),
+    };
+    let out = tokio::process::Command::new("git")
+        .args([
+            "clone",
+            "--depth",
+            "100",
+            &url,
+            &target.display().to_string(),
+        ])
+        .output()
+        .await
+        .map_err(|e| format!("failed to run git clone: {e}"))?;
+    if !out.status.success() {
+        let mut err_text = format!(
+            "{} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if let Some(t) = &token {
+            err_text = err_text.replace(t.as_str(), "***");
+        }
+        return Err(format!(
+            "git clone failed: {}",
+            err_text.chars().take(600).collect::<String>()
+        ));
+    }
+    // Register as a project (ensuring a workspace exists, like add_project).
+    let pool = pool(&state)?;
+    let ws_id = if workspace_id == "default" {
+        match meerkat_core::db::list_workspaces(&pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .next()
+        {
+            Some(w) => w.id,
+            None => meerkat_core::db::create_workspace(&pool, "My projects")
+                .await
+                .map_err(|e| e.to_string())?,
+        }
+    } else {
+        workspace_id
+    };
+    let canon = target.canonicalize().map_err(|e| e.to_string())?;
+    let stack_json = serde_json::to_string(&meerkat_core::projects::detect_stack(&canon))
+        .map_err(|e| e.to_string())?;
+    let pid = meerkat_core::db::create_project(
+        &pool,
+        &ws_id,
+        &repo,
+        &canon.display().to_string(),
+        &stack_json,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&pid),
+        "github",
+        &format!("imported {full_name}"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(pid)
+}
+
+// --- Automated CDP browser flow + container seeding -------------------------------
+
+#[tauri::command]
+pub async fn run_browser_flow(
+    state: State<'_, AppState>,
+    project_id: String,
+    target_url: String,
+) -> Result<meerkat_core::browser::BrowserTestReport, String> {
+    require_unlocked(&state)?;
+    meerkat_core::load::validate_target(&target_url, false).map_err(|e| e.to_string())?;
+    let chrome = meerkat_core::system::find_chrome_path()
+        .ok_or("Chrome/Chromium not found — install it from System Requirements")?;
+    let spec = meerkat_core::browser::FlowSpec {
+        name: "meerkatguard-probe".into(),
+        steps: vec![
+            meerkat_core::browser::FlowStep::Goto(target_url.clone()),
+            meerkat_core::browser::FlowStep::WaitNetworkIdle { timeout_ms: 10000 },
+        ],
+    };
+    let report = meerkat_core::browser::run_cdp_flow(&chrome, &spec)
+        .await
+        .map_err(|e| e.to_string())?;
+    let pool = pool(&state)?;
+    let status = if report.error.is_none() && report.flow_completed {
+        "passed"
+    } else {
+        "failed"
+    };
+    sqlx::query("INSERT INTO browser_tests(id,project_id,target_url,status,summary_json,created_at) VALUES(?,?,?,?,?,?)")
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&project_id)
+        .bind(&target_url)
+        .bind(status)
+        .bind(serde_json::to_string(&report).unwrap_or_default())
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&project_id),
+        "browser",
+        &format!("CDP flow vs {target_url}: {status}"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn seed_test_container(
+    state: State<'_, AppState>,
+    project_id: String,
+    runtime_id: String,
+    kind: String,
+    table: String,
+    columns_csv: String,
+    rows: u32,
+) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let ident_ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic() || c == '_')
+                .unwrap_or(false)
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if !ident_ok(&table) {
+        return Err("invalid table name".into());
+    }
+    let columns: Vec<String> = columns_csv
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .collect();
+    if columns.is_empty() || columns.len() > 20 || !columns.iter().all(|c| ident_ok(c)) {
+        return Err("invalid column list (comma-separated identifiers)".into());
+    }
+    if rows == 0 || rows > 100_000 {
+        return Err("rows must be between 1 and 100000".into());
+    }
+    let sql = meerkat_core::docker::synthetic_seed_sql(&table, &columns, rows as usize, 42);
+    let cmd: Vec<String> = match kind.as_str() {
+        "postgres" => vec![
+            "psql".into(),
+            "-U".into(),
+            "meerkat_test".into(),
+            "-d".into(),
+            "meerkat_test".into(),
+            "-v".into(),
+            "ON_ERROR_STOP=1".into(),
+            "-c".into(),
+            sql,
+        ],
+        "mysql" | "mariadb" => vec![
+            "mysql".into(),
+            "-umeerkat_test".into(),
+            "-pmeerkat_test".into(),
+            "meerkat_test".into(),
+            "-e".into(),
+            sql,
+        ],
+        other => {
+            return Err(format!(
+                "seeding supported for postgres/mysql/mariadb containers (got {other})"
+            ))
+        }
+    };
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    let out = rt
+        .exec_in_container(&runtime_id, cmd)
+        .await
+        .map_err(|e| e.to_string())?;
+    let pool = pool(&state)?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&project_id),
+        "docker",
+        &format!("seeded {table} with {rows} rows in {runtime_id}"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(out.chars().take(500).collect())
 }
 
 // --- History (audit trail) ---------------------------------------------------

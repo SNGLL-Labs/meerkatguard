@@ -61,14 +61,162 @@ async fn run_version(program: &str, args: &[&str]) -> Option<String> {
         .output()
         .await
         .ok()?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
+    // Only trust output from successful runs (or stdout content when a tool
+    // exits non-zero but still printed a version). Stderr-only output from a
+    // failed invocation (e.g. docker daemon down) is NOT a version.
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let first = if !stdout.trim().is_empty() {
+        stdout.lines().next().map(|l| l.trim().to_string())
+    } else if out.status.success() {
         String::from_utf8_lossy(&out.stderr)
-    );
-    text.lines()
-        .next()
-        .map(|l| l.trim().chars().take(120).collect())
+            .lines()
+            .next()
+            .map(|l| l.trim().to_string())
+    } else {
+        None
+    };
+    first
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(120).collect())
+}
+
+/// Locate a Chrome/Chromium executable for CDP automation (PATH + known paths).
+pub fn find_chrome_path() -> Option<String> {
+    which("chrome")
+        .or_else(|| which("chromium"))
+        .map(|p| p.display().to_string())
+}
+
+/// Best-effort latest-stable lookup per tool (registries/GitHub/vendor APIs).
+/// Failures leave `latest=None` (UI shows "unknown", never a fake up-to-date).
+pub async fn enrich_latest(tools: &mut [ToolStatus]) {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("MeerkatGuard/0.1 (local auditor)")
+        .build();
+    let Ok(client) = client else { return };
+    let ids: Vec<String> = tools
+        .iter()
+        .filter(|t| t.found)
+        .map(|t| t.id.clone())
+        .collect();
+    let mut handles = Vec::new();
+    for id in ids {
+        let client = client.clone();
+        handles.push(tokio::spawn(async move {
+            let v = fetch_latest(&client, &id).await;
+            (id, v)
+        }));
+    }
+    let mut latest_map: std::collections::HashMap<String, String> = Default::default();
+    for h in handles {
+        if let Ok((id, Some(v))) = h.await {
+            latest_map.insert(id, v);
+        }
+    }
+    for t in tools.iter_mut() {
+        if let Some(latest) = latest_map.get(&t.id) {
+            t.latest = Some(latest.clone());
+            t.update_available = t
+                .version
+                .as_deref()
+                .map(|cur| crate::projects::version_older(cur, latest));
+        }
+    }
+}
+
+async fn gh_latest_tag(client: &reqwest::Client, repo: &str) -> Option<String> {
+    let resp = client
+        .get(format!(
+            "https://api.github.com/repos/{repo}/releases/latest"
+        ))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: serde_json::Value = resp.json().await.ok()?;
+    v.get("tag_name")
+        .and_then(|t| t.as_str())
+        .map(|t| t.trim_start_matches('v').to_string())
+}
+
+async fn fetch_latest(client: &reqwest::Client, id: &str) -> Option<String> {
+    let get_json = |url: String| {
+        let client = client.clone();
+        async move {
+            let resp = client.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.json::<serde_json::Value>().await.ok()
+        }
+    };
+    match id {
+        "docker" => gh_latest_tag(client, "docker/desktop").await,
+        "podman" => gh_latest_tag(client, "containers/podman").await,
+        "git" => gh_latest_tag(client, "git-for-windows/git").await,
+        "rustup" | "cargo" | "rust" => gh_latest_tag(client, "rust-lang/rustup").await,
+        "uv" => gh_latest_tag(client, "astral-sh/uv").await,
+        "bun" => gh_latest_tag(client, "oven-sh/bun").await,
+        "node" => {
+            let v = get_json("https://nodejs.org/dist/index.json".into()).await?;
+            v.as_array()?
+                .first()?
+                .get("version")?
+                .as_str()
+                .map(|s| s.trim_start_matches('v').to_string())
+        }
+        "go" => {
+            let v = get_json("https://go.dev/dl/?mode=json".into()).await?;
+            v.as_array()?
+                .first()?
+                .get("version")?
+                .as_str()
+                .map(|s| s.trim_start_matches("go").to_string())
+        }
+        "npm" | "pnpm" | "yarn" => {
+            let v = get_json(format!("https://registry.npmjs.org/{id}/latest")).await?;
+            v.get("version")?.as_str().map(str::to_string)
+        }
+        "python3" | "python" => {
+            let v =
+                get_json("https://api.github.com/repos/python/cpython/releases?per_page=20".into())
+                    .await;
+            // GitHub list endpoint needs the Accept header via raw request instead:
+            let _ = v;
+            let resp = client
+                .get("https://api.github.com/repos/python/cpython/releases?per_page=20")
+                .header("Accept", "application/vnd.github+json")
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let arr: serde_json::Value = resp.json().await.ok()?;
+            arr.as_array()?
+                .iter()
+                .find(|r| r.get("prerelease").and_then(|p| p.as_bool()) == Some(false))
+                .and_then(|r| r.get("tag_name"))?
+                .as_str()
+                .map(|s| s.trim_start_matches('v').to_string())
+        }
+        "chrome" | "chromium" => {
+            // Google version-history API (Windows stable channel).
+            let v = get_json(
+                "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions"
+                    .into(),
+            )
+            .await?;
+            v.pointer("/versions/0/version")?
+                .as_str()
+                .map(str::to_string)
+        }
+        _ => None,
+    }
 }
 
 async fn check_tool(id: &str, label: &str, program: &str, version_args: &[&str]) -> ToolStatus {
@@ -132,6 +280,7 @@ pub async fn detect_tools(context_tools: &[&str]) -> Vec<ToolStatus> {
         }
         out.push(check_tool(t, t, prog, args).await);
     }
+    enrich_latest(&mut out).await;
     out
 }
 

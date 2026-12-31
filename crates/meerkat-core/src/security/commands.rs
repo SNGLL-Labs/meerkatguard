@@ -108,7 +108,7 @@ fn generic_tool_install(tool: &str) -> Result<CommandSpec> {
             args: vec![
                 "install".into(),
                 "--id".into(),
-                pkg.into(),
+                winget_id(tool, pkg).into(),
                 "-e".into(),
                 "--accept-package-agreements".into(),
                 "--accept-source-agreements".into(),
@@ -117,6 +117,22 @@ fn generic_tool_install(tool: &str) -> Result<CommandSpec> {
         },
         _ => linux_pkg_install(&[pkg]),
     })
+}
+
+/// Correct winget package ids (the short brew/apt names are not valid ids).
+fn winget_id<'a>(tool: &str, fallback: &'a str) -> &'a str {
+    match tool {
+        "git" => "Git.Git",
+        "node" | "npm" => "OpenJS.Nodejs",
+        "pnpm" => "pnpm.pnpm",
+        "yarn" => "Yarn.Yarn",
+        "bun" => "Oven.Bun",
+        "go" => "GoLang.Go",
+        "python3" | "python" => "Python.Python.3",
+        "rustup" => "Rustlang.Rustup",
+        "uv" => "astral-sh.uv",
+        _ => fallback,
+    }
 }
 
 fn linux_pkg_install(packages: &[&str]) -> CommandSpec {

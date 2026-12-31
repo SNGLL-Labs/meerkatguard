@@ -1,6 +1,6 @@
 "use client";
-import { useState } from "react";
-import { listProjects, runLoadTest, sendBottleneckToPlan } from "@/lib/tauri";
+import { useEffect, useState } from "react";
+import { listContainers, listProjects, runLoadTest, sendBottleneckToPlan } from "@/lib/tauri";
 import type { LoadBucket, LoadResult } from "@/lib/types";
 
 const PATTERNS = [
@@ -20,12 +20,22 @@ export default function LabPage() {
   const [buckets, setBuckets] = useState<LoadBucket[]>([]);
   const [busy, setBusy] = useState(false);
   const [bottleneckMsg, setBottleneckMsg] = useState("");
+  const [managedContainers, setManagedContainers] = useState<{ id: string; name: string }[]>([]);
+  const [selectedContainers, setSelectedContainers] = useState<string[]>([]);
+
+  useEffect(() => {
+    listContainers().then((cs) => {
+      const managed = cs.filter((c) => c.managed_by_meerkat).map((c) => ({ id: c.id, name: c.name }));
+      setManagedContainers(managed);
+      setSelectedContainers(managed.map((c) => c.id));
+    }).catch(() => {});
+  }, []);
 
   async function start() {
     setBusy(true); setBuckets([]); setResult(null);
     try {
       const r = await runLoadTest(
-        { pattern, virtual_users: vus, duration_secs: duration, target_url: target, chaos },
+        { pattern, virtual_users: vus, duration_secs: duration, target_url: target, chaos, container_ids: selectedContainers },
         (b) => setBuckets((prev) => [...prev.slice(-60), b as LoadBucket]),
       );
       setResult(r);
@@ -65,6 +75,21 @@ export default function LabPage() {
           <input type="checkbox" checked={chaos} onChange={(e) => setChaos(e.target.checked)} />
           Chaos Check (inject latency/failures into the test environment)
         </label>
+        {managedContainers.length > 0 && (
+          <div className="text-sm">
+            <span className="text-slate-400">Container metrics (CPU/RAM sampled live):</span>
+            <div className="mt-1 flex flex-wrap gap-2">
+              {managedContainers.map((c) => (
+                <label key={c.id} className="flex items-center gap-1 rounded bg-slate-100 px-2 py-1 text-xs">
+                  <input type="checkbox" checked={selectedContainers.includes(c.id)} onChange={(e) => {
+                    setSelectedContainers((prev) => e.target.checked ? [...prev, c.id] : prev.filter((x) => x !== c.id));
+                  }} />
+                  {c.name}
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
         <button onClick={start} disabled={busy} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink disabled:opacity-40">
           {busy ? "Running…" : "Start Load Test"}
         </button>
@@ -84,6 +109,12 @@ export default function LabPage() {
           <p>Completed: {result.total_requests} requests · {result.errors} errors · effective VUs {result.effective_virtual_users}
           {result.aborted_early ? " · aborted early (error-rate guard)" : ""}</p>
           <p className="mt-1 text-slate-400">p50 {result.p50_ms.toFixed(0)} ms · p95 {result.p95_ms.toFixed(0)} ms · p99 {result.p99_ms.toFixed(0)} ms</p>
+          {result.buckets.length > 0 && (
+            <p className="mt-1 text-slate-400">
+              Containers (last bucket): CPU {result.buckets[result.buckets.length - 1].cpu_pct.toFixed(1)}% ·
+              RAM {(result.buckets[result.buckets.length - 1].mem_bytes / 1048576).toFixed(0)} MB
+            </p>
+          )}
           <button
             onClick={async () => {
               try {

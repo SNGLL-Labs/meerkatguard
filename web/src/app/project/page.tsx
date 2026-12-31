@@ -2,10 +2,11 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  addProject, applyPlan, auditPackages, generatePlan, getLatestPlan, listContainers, listProjects, listSkills,
-  openPreview, previewDevtools, revertPlan, runHttpProbes, runScan, startTestContainer, stopTestContainer, upgradePackages,
+  addProject, applyPlan, auditPackages, createCustomSkill, createWorkspace, generatePlan, getLatestPlan, getSkill,
+  listContainers, listProjects, listSkills, listWorkspaces, openPreview, previewDevtools, revertPlan, runBrowserFlow,
+  runHttpProbes, runScan, saveSkillBody, seedTestContainer, startTestContainer, stopTestContainer, upgradePackages,
 } from "@/lib/tauri";
-import type { ContainerInfo, Finding, PackageAudit, Plan, Project, ScanSummary, Skill } from "@/lib/types";
+import type { ContainerInfo, Finding, PackageAudit, Plan, Project, ScanSummary, Skill, Workspace } from "@/lib/types";
 
 const TABS = ["Overview", "Scan", "Execution Plan", "Browser", "Packages", "Docker"] as const;
 const DOCKER_KINDS: [string, number][] = [
@@ -36,11 +37,73 @@ function ProjectInner() {
   const [dockerVersion, setDockerVersion] = useState("latest");
   const [containers, setContainers] = useState<ContainerInfo[]>([]);
   const [dockerMsg, setDockerMsg] = useState("");
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [selectedWs, setSelectedWs] = useState("");
+  const [newWsName, setNewWsName] = useState("");
+  const [wsMsg, setWsMsg] = useState("");
+  const [skillTitle, setSkillTitle] = useState("");
+  const [skillCategory, setSkillCategory] = useState("custom");
+  const [skillSeverity, setSkillSeverity] = useState("medium");
+  const [skillPrompt, setSkillPrompt] = useState("");
+  const [skillPass, setSkillPass] = useState("");
+  const [skillFail, setSkillFail] = useState("");
+  const [skillMsg, setSkillMsg] = useState("");
+  const [editSlug, setEditSlug] = useState("");
+  const [editBody, setEditBody] = useState("");
+  const [editPrompt, setEditPrompt] = useState("");
+  const [editPass, setEditPass] = useState("");
+  const [editFail, setEditFail] = useState("");
+  const [seedTable, setSeedTable] = useState("users");
+  const [seedRows, setSeedRows] = useState(1000);
 
   useEffect(() => {
     listProjects().then(setProjects).catch(() => {});
     listSkills().then((s) => { setSkills(s); setSelected(new Set(s.map((x) => x.slug))); }).catch(() => {});
+    listWorkspaces().then((ws) => { setWorkspaces(ws); if (ws[0]) setSelectedWs(ws[0].id); }).catch(() => {});
   }, []);
+
+  async function doCreateWorkspace() {
+    if (!newWsName.trim()) return;
+    try {
+      const id = await createWorkspace(newWsName.trim());
+      setWorkspaces((w) => [...w, { id, name: newWsName.trim() }]);
+      setSelectedWs(id);
+      setWsMsg(`Workspace created.`);
+      setNewWsName("");
+    } catch (e) { setWsMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function doCreateSkill() {
+    try {
+      const slug = await createCustomSkill({
+        title: skillTitle, category: skillCategory, severity: skillSeverity,
+        llmPrompt: skillPrompt, passCriteria: skillPass, failCriteria: skillFail,
+      });
+      setSkillMsg(`Custom skill created: ${slug}. It now appears in Manual mode.`);
+      const s = await listSkills();
+      setSkills(s);
+      setSelected(new Set(s.map((x) => x.slug)));
+    } catch (e) { setSkillMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function doLoadSkillForEdit(slug: string) {
+    setEditSlug(slug);
+    try {
+      const s = await getSkill(slug) as unknown as { llm_prompt: string; pass_criteria: string; fail_criteria: string; body: string };
+      setEditPrompt(s.llm_prompt); setEditPass(s.pass_criteria); setEditFail(s.fail_criteria); setEditBody(s.body);
+      setSkillMsg("");
+    } catch (e) { setSkillMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function doSaveSkillEdit() {
+    try {
+      const meta = skills.find((x) => x.slug === editSlug);
+      const indent = (t: string) => t.split("\n").map((l) => `  ${l}`).join("\n");
+      const full = `---\nslug: ${editSlug}\ntitle: ${meta?.title ?? editSlug}\ncategory: ${meta?.category ?? "custom"}\nseverity_default: ${meta?.severity_default ?? "medium"}\napplies_when: always\ndeterministic_checks: []\nllm_prompt: |\n${indent(editPrompt)}\npass_criteria: |\n${indent(editPass)}\nfail_criteria: |\n${indent(editFail)}\n---\n\n${editBody}\n`;
+      await saveSkillBody(editSlug, full);
+      setSkillMsg(`Skill ${editSlug} saved (your copy overrides the builtin).`);
+    } catch (e) { setSkillMsg(e instanceof Error ? e.message : String(e)); }
+  }
 
   useEffect(() => {
     if (tab === "Docker") refreshContainers();
@@ -153,11 +216,22 @@ function ProjectInner() {
       <h1 className="text-2xl font-bold">Project</h1>
       <p className="text-sm text-slate-400">Workspaces & local projects · Rescan loop until every pillar is green.</p>
 
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <label className="text-sm text-slate-500">Workspace:
+          <select value={selectedWs} onChange={(e) => setSelectedWs(e.target.value)} className="ml-2 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
+            <option value="">(default — created on first add)</option>
+            {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </select>
+        </label>
+        <input value={newWsName} onChange={(e) => setNewWsName(e.target.value)} placeholder="New workspace name" className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm" />
+        <button onClick={doCreateWorkspace} className="rounded-md bg-white/10 px-3 py-1.5 text-sm border border-slate-200">Create workspace</button>
+        {wsMsg && <span className="text-xs text-slate-500">{wsMsg}</span>}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
         {projects.map((p) => (
           <a key={p.id} href={`/project?id=${p.id}`} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">{p.name}</a>
         ))}
-        <AddProjectButton onDone={() => listProjects().then(setProjects).catch(() => {})} />
+        <AddProjectButton workspaceId={selectedWs || "default"} onDone={() => listProjects().then(setProjects).catch(() => {})} />
       </div>
 
       <div className="mt-5 flex gap-2 border-b border-white/10">
@@ -207,6 +281,44 @@ function ProjectInner() {
               {skills.length === 0 && <p className="text-slate-500 text-sm">No skills loaded (desktop build loads /skills/*.md).</p>}
             </div>
           )}
+          <div className="mt-4 rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
+            <h3 className="font-semibold text-sm">Custom skills</h3>
+            <p className="text-xs text-slate-500 mt-1">Create your own audit questions (saved in your user skills folder, merged over the builtins) or edit an existing skill — saving creates your override copy.</p>
+            <div className="mt-2 grid gap-2">
+              <div className="flex flex-wrap gap-2">
+                <input value={skillTitle} onChange={(e) => setSkillTitle(e.target.value)} placeholder="Skill title*" className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+                <input value={skillCategory} onChange={(e) => setSkillCategory(e.target.value)} placeholder="Category" className="w-36 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+                <select value={skillSeverity} onChange={(e) => setSkillSeverity(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm">
+                  <option>critical</option><option>high</option><option>medium</option><option>low</option>
+                </select>
+              </div>
+              <textarea value={skillPrompt} onChange={(e) => setSkillPrompt(e.target.value)} rows={2} placeholder="Audit prompt (what to check)…" className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+              <div className="flex flex-wrap gap-2">
+                <textarea value={skillPass} onChange={(e) => setSkillPass(e.target.value)} rows={2} placeholder="Pass criteria…" className="flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+                <textarea value={skillFail} onChange={(e) => setSkillFail(e.target.value)} rows={2} placeholder="Fail criteria…" className="flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+              </div>
+              <button onClick={doCreateSkill} className="w-fit rounded-md bg-accent px-3 py-1.5 text-sm font-semibold text-ink">Create custom skill</button>
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+                <span className="text-sm text-slate-500">Edit:</span>
+                <select value={editSlug} onChange={(e) => doLoadSkillForEdit(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm">
+                  <option value="">Select a skill…</option>
+                  {skills.map((s) => <option key={s.slug} value={s.slug}>{s.slug}</option>)}
+                </select>
+              </div>
+              {editSlug && (
+                <div className="grid gap-2">
+                  <textarea value={editPrompt} onChange={(e) => setEditPrompt(e.target.value)} rows={2} placeholder="LLM prompt" className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+                  <div className="flex flex-wrap gap-2">
+                    <textarea value={editPass} onChange={(e) => setEditPass(e.target.value)} rows={2} placeholder="Pass criteria" className="flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+                    <textarea value={editFail} onChange={(e) => setEditFail(e.target.value)} rows={2} placeholder="Fail criteria" className="flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+                  </div>
+                  <textarea value={editBody} onChange={(e) => setEditBody(e.target.value)} rows={4} placeholder="Skill body (markdown)…" className="rounded-md border border-slate-300 px-2 py-1.5 text-sm font-mono" />
+                  <button onClick={doSaveSkillEdit} className="w-fit rounded-md bg-white/10 border border-slate-200 px-3 py-1.5 text-sm">Save my copy of this skill</button>
+                </div>
+              )}
+              {skillMsg && <p className="text-xs text-slate-500">{skillMsg}</p>}
+            </div>
+          </div>
           <div className="mt-4 grid gap-2">
             {findings.map((f) => (
               <div key={f.skill_slug} className="rounded-lg border border-white/10 bg-panel p-3">
@@ -256,6 +368,16 @@ function ProjectInner() {
           <div className="mt-3 flex gap-2">
             <input value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} className="flex-1 rounded-md bg-black/40 border border-white/10 px-3 py-2 text-sm" />
             <button onClick={runProbes} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink">Run Browser/HTTP Probes</button>
+            <button onClick={async () => {
+              setProbeOut("Launching automated Chrome (CDP)…");
+              try {
+                const pid = projectId || projects[0]?.id || "demo";
+                const r = await runBrowserFlow(pid, targetUrl);
+                setProbeOut(JSON.stringify(r, null, 2));
+              } catch (e) {
+                setProbeOut(`CDP flow error: ${e instanceof Error ? e.message : e}`);
+              }
+            }} className="rounded-md bg-white/10 px-3 py-2 border border-slate-200">Run automated CDP flow</button>
           </div>
           <div className="mt-3 flex gap-2">
             <button onClick={() => openPreview(targetUrl).catch((e) => setProbeOut(`preview: ${e instanceof Error ? e.message : e}`))} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Open Preview Window</button>
@@ -317,6 +439,19 @@ function ProjectInner() {
                 <span>{c.managed_by_meerkat ? "🛡" : "•"}</span>
                 <span className="flex-1">{c.name} <span className="text-slate-400">({c.image})</span></span>
                 <span className="text-xs text-slate-400">{c.state} {c.ports.join(" ")}</span>
+                {c.managed_by_meerkat && (c.image.startsWith("postgres") || c.image.startsWith("mysql") || c.image.startsWith("mariadb")) && (
+                  <span className="flex items-center gap-1">
+                    <input value={seedTable} onChange={(e) => setSeedTable(e.target.value)} className="w-24 rounded-md bg-black/40 border border-white/10 px-2 py-1 text-xs" placeholder="table" />
+                    <input type="number" value={seedRows} onChange={(e) => setSeedRows(Number(e.target.value))} className="w-20 rounded-md bg-black/40 border border-white/10 px-2 py-1 text-xs" placeholder="rows" />
+                    <button onClick={async () => {
+                      try {
+                        const kind = c.image.startsWith("postgres") ? "postgres" : c.image.startsWith("mariadb") ? "mariadb" : "mysql";
+                        const out = await seedTestContainer(projectId || projects[0]?.id || "demo", c.id, kind, seedTable, "id,email,name", seedRows);
+                        setDockerMsg(`Seeded: ${out.slice(0, 200)}`);
+                      } catch (e) { setDockerMsg(e instanceof Error ? e.message : String(e)); }
+                    }} className="rounded-md bg-white/10 px-2 py-1 text-xs">Seed</button>
+                  </span>
+                )}
                 {c.managed_by_meerkat && (
                   <button onClick={() => doStopContainer(c.id)} className="rounded-md bg-white/10 px-2 py-1 text-xs">Stop</button>
                 )}
@@ -330,10 +465,10 @@ function ProjectInner() {
   );
 }
 
-function AddProjectButton({ onDone }: { onDone: () => void }) {
+function AddProjectButton({ workspaceId, onDone }: { workspaceId: string; onDone: () => void }) {
   const [path, setPath] = useState("");
   return (
-    <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); try { await addProject("default", path); onDone(); } catch { /* surfaced in desktop */ } }}>
+    <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); try { await addProject(workspaceId, path); onDone(); } catch { /* surfaced in desktop */ } }}>
       <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\\path\\to\\project" className="rounded-md bg-black/40 border border-white/10 px-2 py-1.5 text-sm" />
       <button className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Add project folder</button>
     </form>

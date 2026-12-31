@@ -65,6 +65,8 @@ export interface LoadBucket {
   p95_ms: number;
   p99_ms: number;
   err_rate: number;
+  cpu_pct: number;
+  mem_bytes: number;
 }
 
 export interface LoadResult {

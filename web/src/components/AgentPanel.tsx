@@ -83,7 +83,8 @@ export default function AgentPanel() {
     setAttachments([]);
     setBusy(true);
     try {
-      const reply = await agentChat(history, mode, attPayload);
+      const pid = new URLSearchParams(window.location.search).get("id") || undefined;
+      const reply = await agentChat(history, mode, attPayload, pid);
       setMessages((m) => [...m, { role: "assistant", content: reply }]);
     } catch (e) {
       const err = e instanceof Error ? e.message : String(e);

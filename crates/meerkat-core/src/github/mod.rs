@@ -183,6 +183,39 @@ impl GithubClient {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GithubRepo {
+    pub full_name: String,
+    pub name: String,
+    pub html_url: String,
+    pub private: bool,
+}
+
+impl GithubClient {
+    /// List repositories the token owner can access (for import UI).
+    pub async fn list_repos(&self) -> Result<Vec<GithubRepo>> {
+        let v = self
+            .req(
+                reqwest::Method::GET,
+                "/user/repos?affiliation=owner,collaborator&per_page=50&sort=updated",
+                None,
+            )
+            .await?;
+        let arr = v.as_array().cloned().unwrap_or_default();
+        Ok(arr
+            .iter()
+            .filter_map(|r| {
+                Some(GithubRepo {
+                    full_name: r.get("full_name")?.as_str()?.to_string(),
+                    name: r.get("name")?.as_str()?.to_string(),
+                    html_url: r.get("html_url")?.as_str().unwrap_or("").to_string(),
+                    private: r.get("private").and_then(|p| p.as_bool()).unwrap_or(false),
+                })
+            })
+            .collect())
+    }
+}
+
 pub fn validate_owner_repo(s: &str) -> Result<(String, String)> {
     let parts: Vec<&str> = s.split('/').collect();
     if parts.len() != 2

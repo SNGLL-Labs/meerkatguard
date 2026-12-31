@@ -14,6 +14,8 @@ pub fn run() {
             pool: Mutex::new(None),
             pin_lock: Mutex::new(meerkat_core::security::PinLock::new(15 * 60)),
             skills_dir: Mutex::new(None),
+            user_skills_dir: Mutex::new(None),
+            data_dir: Mutex::new(None),
         })
         .setup(|app| {
             let state = app.state::<AppState>();
@@ -26,6 +28,10 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(meerkat_core::db::connect(&db_path))
                 .expect("failed to open MeerkatGuard database");
             *state.pool.lock().unwrap() = Some(pool);
+            *state.data_dir.lock().unwrap() = Some(data_dir.clone());
+            let user_skills = data_dir.join("skills");
+            let _ = std::fs::create_dir_all(&user_skills);
+            *state.user_skills_dir.lock().unwrap() = Some(user_skills);
 
             // Skills: env override → bundled resource → repo layout (dev).
             let candidates = [
@@ -76,6 +82,14 @@ pub fn run() {
             commands::send_bottleneck_to_plan,
             commands::start_test_container,
             commands::stop_test_container,
+            commands::get_skill,
+            commands::create_custom_skill,
+            commands::save_skill_body,
+            commands::change_pin,
+            commands::github_list_repos,
+            commands::github_import_repo,
+            commands::run_browser_flow,
+            commands::seed_test_container,
             commands::check_app_update,
         ])
         .run(tauri::generate_context!())

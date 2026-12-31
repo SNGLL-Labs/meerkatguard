@@ -8,10 +8,18 @@ export default function SystemPage() {
   const [tools, setTools] = useState<ToolStatus[]>([]);
   const [log, setLog] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errMsg, setErrMsg] = useState("");
 
   async function refresh() {
     setLoading(true);
+    setErrMsg("");
     try { setTools(await detectTools(["node", "npm", "go", "python3", "rustup"])); }
+    catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      setErrMsg(m.toLowerCase().includes("lock")
+        ? "MeerkatGuard is locked — unlock it with your PIN to run system checks."
+        : `Detection failed: ${m}`);
+    }
     finally { setLoading(false); }
   }
   useEffect(() => { refresh(); }, []);
@@ -33,6 +41,17 @@ export default function SystemPage() {
         Docker Desktop may still require a restart or license acceptance.
       </p>
       <button onClick={refresh} className="mt-4 rounded-md bg-white/10 px-3 py-1.5 text-sm">Re-check</button>
+      {errMsg && (
+        <p className="mt-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {errMsg}{" "}
+          <a href="/lock" className="font-semibold underline">Go to PIN lock</a>
+        </p>
+      )}
+      {!errMsg && tools.length > 0 && (
+        <p className="mt-2 text-xs text-slate-400">
+          “latest” comes from public registries/GitHub/vendor APIs; when a check fails it shows as unknown, never as up-to-date.
+        </p>
+      )}
       <div className="mt-4 grid gap-3">
         {(loading ? [] : tools).map((t) => (
           <div key={t.id} className="flex items-center gap-3 rounded-lg border border-white/10 bg-panel p-3">
@@ -42,6 +61,7 @@ export default function SystemPage() {
               <div className="text-xs text-slate-400">
                 {t.found ? (t.version ?? "found") : "not found"}
                 {t.service_running !== null && t.service_running !== undefined ? (t.service_running ? " · service running" : " · service NOT running") : ""}
+                {t.latest ? ` · latest: ${t.latest}` : ""}
                 {t.update_available ? " · update available" : ""}
               </div>
             </div>

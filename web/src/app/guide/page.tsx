@@ -12,91 +12,90 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export default function GuidePage() {
   return (
     <div className="mx-auto max-w-3xl">
-      <h1 className="text-2xl font-bold">Guía de uso de MeerkatGuard</h1>
+      <h1 className="text-2xl font-bold">MeerkatGuard User Guide</h1>
       <p className="mt-1 text-sm text-slate-500">
-        Guía completa sección por sección. Versión extendida en el repo: <code>docs/GUIA.md</code>.
+        Complete section-by-section guide. Extended version in the repo: <code>docs/GUIDE.md</code>.
       </p>
 
       <div className="mt-4 grid gap-3">
-        <Section title="1. Flujo general (empezá acá)">
+        <Section title="1. Overall flow (start here)">
           <ol className="list-decimal space-y-1 pl-5">
-            <li><strong>PIN (primer arranque):</strong> creá tu PIN de 4–12 caracteres y confirmalo. Bloquea la app y protege tus claves de IA/GitHub. Si lo olvidás, hay que re-configurar (sin backdoor).</li>
-            <li><strong>Settings:</strong> cargá tu proveedor de IA (OpenRouter/DeepSeek/OpenAI) — es opcional pero recomendado.</li>
-            <li><strong>Project &amp; Scan:</strong> agregá tu proyecto local y corré un <em>Scan</em>.</li>
-            <li><strong>Execution Plan:</strong> generá el plan de arreglo, revisá los diffs y aplicá solo lo que apruebes.</li>
-            <li><strong>Re-Scan &amp; Re-Test:</strong> repetí hasta que ningún skill aplicable quede en rojo.</li>
-            <li><strong>Browser / Lab / Packages:</strong> probes en vivo, prueba de carga y auditoría de dependencias.</li>
-            <li><strong>Certification:</strong> cuando los 5 pilares estén en verde, exportá el reporte “Ready for Real Production”.</li>
-            <li><strong>GitHub (Settings):</strong> empujá los fixes aprobados como branch + PR, nunca automático.</li>
+            <li><strong>PIN (first run):</strong> create a 4–12 character PIN and confirm it. It locks the app and protects your AI/GitHub keys. Forgotten PIN means re-setup — there is no backdoor.</li>
+            <li><strong>Settings:</strong> add your AI provider (OpenRouter/DeepSeek/OpenAI) — optional but recommended.</li>
+            <li><strong>Project &amp; Scan:</strong> create a workspace, add your local project, and run a <em>Scan</em>.</li>
+            <li><strong>Execution Plan:</strong> generate the fix plan, review the diffs, and apply only what you approve.</li>
+            <li><strong>Re-Scan &amp; Re-Test:</strong> repeat until no applicable skill stays red.</li>
+            <li><strong>Browser / Lab / Packages / Docker:</strong> live probes, load testing, dependency audit and local test containers.</li>
+            <li><strong>Certification:</strong> when all 5 pillars are green, export the “Ready for Real Production” report.</li>
+            <li><strong>GitHub (Settings):</strong> import repos and push approved fixes as a branch + PR — never automatically.</li>
           </ol>
         </Section>
 
         <Section title="2. Project & Scan">
-          <p><strong>Agregar proyecto:</strong> pegá la ruta de la carpeta local (respetando <code>.gitignore</code>) y hacé clic en <em>Add project folder</em>. Se detecta el stack (Node/Rust/Python/Go…).</p>
+          <p><strong>Workspaces:</strong> create unlimited workspaces from the row above the project chips, then add project folders (absolute local paths, respecting <code>.gitignore</code>). The stack (Node/Rust/Python/Go…) is detected automatically.</p>
           <ul className="list-disc space-y-1 pl-5">
-            <li><strong>Overview:</strong> resumen por iteración — Found (fallos), Fixed (arreglos aplicados) y <em>Action Required by You</em> (ej. rotar una API key filtrada).</li>
-            <li><strong>Scan:</strong> modo <em>Automatic</em> evalúa las 25 skills; <em>Manual</em> solo las que marques. Veredictos: <code>pass</code>, <code>fail</code>, <code>not_applicable</code> (la superficie no existe en tu proyecto) y <code>unknown</code> (evidencia insuficiente — bloquea certificación). Cada hallazgo cita evidencia <code>archivo:línea</code>.</li>
-            <li><strong>Execution Plan:</strong> <em>Generate Plan</em> propone pasos con diff unificado (IA si hay proveedor; si no, arreglos determinísticos seguros: secretos→variables de entorno, CORS, cookies, logs). <em>Apply</em> escribe solo rutas del proyecto y guarda backup; <em>Revert</em> restaura. Nada se aplica sin tu clic.</li>
-            <li><strong>Browser:</strong> <em>Open Preview Window</em> abre tu app local (<code>localhost:puerto</code>) en una ventana nativa (DevTools con <em>Open Native DevTools</em>). <em>Run Browser/HTTP Probes</em> corre chequeos automatizados: flags de cookies, headers (CSP/HSTS), reflexión XSS con payloads inertes y claves filtradas en respuestas.</li>
-            <li><strong>Packages:</strong> <em>Audit</em> compara versiones instaladas contra npm/PyPI/Go/crates.io y marca CVEs (OSV). <em>Upgrade with Agent</em> ejecuta el comando allowlist en tu proyecto y re-audita.</li>
+            <li><strong>Overview:</strong> per-iteration summary — Found (failures), Fixed (applied fixes) and <em>Action Required by You</em> (e.g. rotating a leaked API key).</li>
+            <li><strong>Scan:</strong> <em>Automatic</em> evaluates all 25 skills; <em>Manual</em> only the checked subset. Verdicts: <code>pass</code>, <code>fail</code>, <code>not_applicable</code> (surface absent), <code>unknown</code> (insufficient evidence — blocks certification). Every finding cites <code>path:line</code> evidence.</li>
+            <li><strong>Custom skills:</strong> below the toggles you can create your own audit skills (title, category, severity, audit prompt, pass/fail criteria) and edit any skill — saving creates your user copy that overrides the builtin. Custom skills appear in Manual mode immediately.</li>
+            <li><strong>Execution Plan:</strong> <em>Generate Plan</em> proposes steps with unified diffs (AI when configured; otherwise safe deterministic fixes: secrets→env vars, wildcard CORS, cookie flags, credential logging). <em>Apply</em> writes only sanitized project paths, stores backups and records a git ref; <em>Revert</em> restores. Nothing applies without your click.</li>
+            <li><strong>Browser:</strong> <em>Open Preview Window</em> shows your localhost app in a native window (<em>Open Native DevTools</em> for Console/Network/Elements). <em>Run Browser/HTTP Probes</em> checks cookie flags, security headers, inert XSS reflection and leaked keys. <em>Run automated CDP flow</em> drives headless Chrome end-to-end and stores the result.</li>
+            <li><strong>Packages:</strong> <em>Audit</em> compares installed vs. latest on npm/PyPI/Go/crates.io and flags OSV CVEs. <em>Upgrade with Agent</em> runs the allowlisted update command in your project and re-audits.</li>
+            <li><strong>Docker:</strong> start/stop/list MeerkatGuard-managed test containers (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Nginx, Caddy) with exact versions on loopback ports. For running database containers, <em>Seed</em> fills a table with deterministic synthetic rows.</li>
           </ul>
         </Section>
 
         <Section title="3. Traffic & Stress Lab">
-          <p>Probá tu app local bajo carga real, sin tocar producción:</p>
+          <p>Load-test your <strong>local</strong> app — never production:</p>
           <ul className="list-disc space-y-1 pl-5">
-            <li><strong>Pattern:</strong> Smoke (corto), Sustained, Viral Spike (rampa ×10) o Soak (larga duración).</li>
-            <li><strong>Concurrent visitors:</strong> slider + número; el tope real depende de tu máquina (se muestra el efectivo usado).</li>
-            <li><strong>Chaos Check:</strong> inyecta latencia y errores 503 frente a tu app de test para ver cómo degrada.</li>
-            <li>Verás RPS, p50/p95/p99 y error rate en vivo. Si hay un cuello de botella, <em>Send bottleneck to Execution Plan</em> lo manda al plan de arreglo. Solo se permiten targets locales/containers por defecto; un host externo exige confirmación explícita del nombre.</li>
+            <li><strong>Pattern:</strong> Smoke, Sustained, Viral Spike (10× ramp) or Soak (endurance).</li>
+            <li><strong>Concurrent visitors:</strong> slider + number; the effective cap depends on your machine and is shown in the result.</li>
+            <li><strong>Chaos Check:</strong> injects latency and synthetic 503s in front of your test target.</li>
+            <li><strong>Container metrics:</strong> tick MeerkatGuard-managed containers to sample live CPU/RAM per bucket alongside RPS and p50/p95/p99.</li>
+            <li><em>Send bottleneck to Execution Plan</em> turns the detected bottleneck into a reviewable plan step. Non-local targets require explicitly confirming the host name.</li>
           </ul>
         </Section>
 
         <Section title="4. Certification">
-          <p>Los 5 pilares: Skills de Seguridad, Packages al día, Tests de navegador, Performance bajo carga y Resiliencia. Exigí todo en verde sobre el <strong>árbol de código actual</strong>: cualquier cambio invalida el badge hasta re-escanear (el reporte guarda el hash del árbol evaluado). Al completar, descargá el reporte Markdown o JSON: <em>“This app is ready for real production”</em>.</p>
+          <p>All 5 pillars must be green on the <strong>current</strong> code tree: Skills Security, Up-to-Date Packages, Functional + Browser/DevTools Tests, Large-Scale Traffic Performance, and Resilience. Any code change invalidates the badge until you re-scan (the report pins the evaluated tree hash). When green, download the Markdown or JSON report: <em>“This app is ready for real production”</em>.</p>
         </Section>
 
-        <Section title="4b. History (historiales)">
-          <p>En el menú lateral, <strong>History</strong> muestra el rastro de auditoría persistido en SQLite local:
-          cada scan, plan generado/aplicado/revertido, acción de Docker y push a GitHub, con proyecto y fecha.
-          Filtrá por proyecto para ver también sus scan runs (estado y hash del árbol). Se llena solo, a medida que usás la app.</p>
-          <p>En la pestaña <strong>Docker</strong> de Project levantás entornos de test locales (PostgreSQL, MySQL,
-          MariaDB, MongoDB, Redis, Valkey, Nginx, Caddy) con versión exacta, puertos loopback y credenciales de test;
-          podés verlos en la lista y frenarlos. Solo se administran contenedores creados por MeerkatGuard.</p>
+        <Section title="4b. History">
+          <p>The <strong>History</strong> tab is the audit trail persisted in local SQLite: every scan, plan generate/apply/revert, Docker action and GitHub push, with project and timestamp. Filter by project to also see its scan runs (status + tree hash). It fills automatically as you use the app — if it looks empty, run a scan first.</p>
         </Section>
 
         <Section title="5. System Requirements">
-          <p>Pre-flight de tu máquina: Docker/Podman, Chrome/Chromium, Git y los runtimes de tu proyecto (Node/pnpm/yarn/bun, Rust, Python/uv, Go). Muestra versión instalada vs. estado del servicio. <em>Install Now / Update / Start Service</em> muestran el comando exacto (brew/winget/apt…) antes de correrlo, con log en vivo. Docker Desktop puede pedir reinicio/aceptar licencia: eso se hace a mano.</p>
+          <p>Pre-flight for your machine: Docker/Podman, Chrome/Chromium, Git and your project runtimes (Node/npm/pnpm/yarn/bun, Rust, Python/uv, Go) — presence, version, service state, and latest-stable comparison from public registries. <em>Install Now / Update</em> show the exact allowlisted command (brew/winget/apt…) before running it, with a live log. <em>Start Service</em> launches Docker Desktop / the Docker service. Docker Desktop may still need a restart or license acceptance done by hand.</p>
         </Section>
 
-        <Section title="6. Settings (todas las configuraciones)">
+        <Section title="6. Settings (all configuration)">
           <ul className="list-disc space-y-1 pl-5">
-            <li><strong>Appearance:</strong> tema claro por defecto; el menú se colapsa con « (queda guardado).</li>
-            <li><strong>MCP Server:</strong> snippet para conectar agentes externos vía <code>meerkat-mcp</code> (ver <code>docs/MCP.md</code>). Lectura primero; escritura gateada.</li>
-            <li><strong>AI Providers:</strong> OpenRouter (modelos gratis), DeepSeek u OpenAI. La clave va al keychain del SO, nunca en texto plano.</li>
-            <li><strong>GitHub:</strong> token fine-grained (Contents + Pull requests). <em>Push fix branch + PR</em> sube los archivos del plan aprobado a una branch nueva — nunca automático.</li>
-            <li><strong>PIN:</strong> lock inmediato; auto-lock a los 15 min (borra la clave en memoria).</li>
-            <li><strong>Updates:</strong> chequea GitHub Releases con el updater firmado e instala con un clic.</li>
+            <li><strong>Appearance:</strong> Light theme by default; collapse the sidebar with « (saved), toggle the agent from its floating button.</li>
+            <li><strong>MCP Server:</strong> expose scans/findings to external agents via <code>meerkat-mcp</code> (see <code>docs/MCP.md</code>).</li>
+            <li><strong>AI Providers:</strong> OpenRouter (free models), DeepSeek or OpenAI. Keys live in the OS keychain — never plaintext in SQLite.</li>
+            <li><strong>GitHub:</strong> save a fine-grained PAT (Contents + Pull requests), <em>List my repositories</em> and <em>Import</em> to clone + register a project, or <em>Push fix branch + PR</em> for an approved plan. Never automatic.</li>
+            <li><strong>PIN:</strong> change PIN (current + new) or lock now; auto-lock after 15 minutes wipes the in-memory key.</li>
+            <li><strong>Updates:</strong> signed updater checks GitHub Releases of SNGLL-Labs/meerkatguard and installs in one click.</li>
           </ul>
         </Section>
 
-        <Section title="7. Agente (panel derecho)">
-          <p>Botón flotante <strong>Agent</strong> (negro, abajo a la derecha) → panel que se abre/cierra:</p>
+        <Section title="7. Agent (right panel)">
+          <p>The black floating <strong>Agent</strong> button (bottom right) opens/closes the chat panel:</p>
           <ul className="list-disc space-y-1 pl-5">
-            <li><strong>Plan:</strong> solo lectura — inspecciona y propone planes, no modifica nada.</li>
-            <li><strong>Build:</strong> propone cambios concretos como Execution Plan; se aplican solo con tu aprobación en Project.</li>
-            <li><strong>Adjuntos 📎:</strong> imágenes (visión si el modelo lo soporta), documentos (extracto de texto como dato no confiable) y videos (referencia por nombre — para analizarlos, adjuntá frames como imágenes). Máx. 5 por mensaje.</li>
-            <li>Enter envía (Shift+Enter salto de línea). Sin proveedor configurado, el agente te avisa que vayas a Settings.</li>
+            <li><strong>Plan:</strong> read-only — inspects and proposes Execution Plans; modifies nothing.</li>
+            <li><strong>Build:</strong> proposes concrete changes as an Execution Plan for your approval in Project.</li>
+            <li><strong>Attachments 📎:</strong> images (vision when the model supports it), text documents (excerpt sent as untrusted data), videos (referenced by name — attach frames as images to analyze content). Max 5 per message.</li>
+            <li>When you are on a project page, the agent also receives that project&apos;s stack and latest failing findings as local context. Enter sends (Shift+Enter newline).</li>
           </ul>
         </Section>
 
-        <Section title="8. Errores frecuentes">
+        <Section title="8. Common errors">
           <ul className="list-disc space-y-1 pl-5">
-            <li><em>No AI provider configured:</em> completá Settings → AI Providers y guardá la clave.</li>
-            <li><em>Docker no corre:</em> System Requirements → Start Service (o abrí Docker Desktop).</li>
-            <li><em>Preview en blanco:</em> tu app local debe estar corriendo en el puerto que pusiste en Browser.</li>
-            <li><em>Certificación bloqueada por “unknown”:</em> ese skill necesita evidencia (probá Browser/Lab o revisá el hallazgo).</li>
-            <li><em>Olvidé el PIN:</em> no hay recuperación; re-configurar borra las claves guardadas.</li>
+            <li><em>No AI provider configured:</em> complete Settings → AI Providers and save the key.</li>
+            <li><em>Locked:</em> the shell hides navigation until you unlock with your PIN — go to the PIN screen.</li>
+            <li><em>Docker is not running:</em> System Requirements → Start Service (or open Docker Desktop).</li>
+            <li><em>Blank preview:</em> your local app must be running on the port entered in Browser.</li>
+            <li><em>Certification blocked by “unknown”:</em> that skill needs more evidence (Browser/Lab or review the finding).</li>
+            <li><em>Forgot PIN:</em> no recovery exists; re-setup loses stored keys.</li>
           </ul>
         </Section>
       </div>

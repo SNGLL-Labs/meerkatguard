@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import Sidebar from "@/components/Sidebar";
-import AgentPanel from "@/components/AgentPanel";
+import AppShell from "@/components/AppShell";
 
 export const metadata: Metadata = {
   title: "MeerkatGuard",
@@ -12,11 +11,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <body>
-        <div className="flex min-h-screen">
-          <Sidebar />
-          <main className="flex-1 p-6 overflow-auto">{children}</main>
-          <AgentPanel />
-        </div>
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );
