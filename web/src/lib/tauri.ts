@@ -1,0 +1,119 @@
+"use client";
+// Single typed bridge to the Rust backend. In a plain browser (next dev)
+// Tauri IPC is unavailable, so calls fall back to clearly-marked demo data —
+// the backend is never faked silently in the desktop build.
+
+import type {
+  ContainerInfo, Finding, LoadResult, Pillars, Project, ScanSummary, Skill, ToolStatus, Workspace,
+} from "./types";
+
+function inTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inTauri()) throw new Error("__demo__");
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+async function tryInvoke<T>(cmd: string, args: Record<string, unknown> | undefined, demo: T): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    if (e instanceof Error && e.message === "__demo__") return demo;
+    throw e;
+  }
+}
+
+export async function listenEvent<T>(event: string, cb: (payload: T) => void): Promise<() => void> {
+  if (!inTauri()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  const unlisten = await listen<T>(event, (e) => cb(e.payload));
+  return unlisten;
+}
+
+// --- PIN / session -------------------------------------------------------
+export const pinStatus = () =>
+  tryInvoke<{ configured: boolean; unlocked: boolean }>("pin_status", undefined, { configured: true, unlocked: true });
+export const pinSetup = (pin: string) => invoke("pin_setup", { pin });
+export const pinUnlock = (pin: string) => invoke("pin_unlock", { pin });
+export const pinLock = () => { try { invoke("pin_lock"); } catch { /* demo mode */ } };
+
+// --- Workspaces / projects ----------------------------------------------
+export const listWorkspaces = () =>
+  tryInvoke<Workspace[]>("list_workspaces", undefined, [{ id: "demo-ws", name: "Demo workspace (browser preview)" }]);
+export const createWorkspace = (name: string) =>
+  tryInvoke<string>("create_workspace", { name }, "demo-ws");
+export const listProjects = (workspaceId?: string) =>
+  tryInvoke<Project[]>("list_projects", { workspaceId }, [
+    { id: "demo-proj", workspace_id: "demo-ws", name: "demo-app", root_path: "C:\\demo-app", stack_json: "{}" },
+  ]);
+export const addProject = (workspaceId: string, rootPath: string) =>
+  invoke<string>("add_project", { workspaceId, rootPath });
+
+// --- System / pre-flight --------------------------------------------------
+export const detectTools = (contextTools: string[] = []) =>
+  tryInvoke<ToolStatus[]>("detect_tools", { contextTools }, [
+    { id: "docker", label: "Docker / container engine", found: true, version: "Docker 29.x", path: "docker", service_running: true, latest: null, update_available: null },
+    { id: "chrome", label: "Google Chrome / Chromium", found: true, version: "Chrome (demo)", path: "chrome", service_running: null, latest: null, update_available: null },
+    { id: "git", label: "Git", found: true, version: "git version (demo)", path: "git", service_running: null, latest: null, update_available: null },
+  ]);
+export const installTool = (tool: string) =>
+  invoke<{ ok: boolean }>("install_tool", { tool });
+
+// --- Skills / scan --------------------------------------------------------
+export const listSkills = () =>
+  tryInvoke<Skill[]>("list_skills", undefined, []);
+export const runScan = (projectId: string, mode: "automatic" | "manual", skillSlugs?: string[]) =>
+  invoke<ScanSummary>("run_scan", { projectId, mode, skillSlugs });
+export const getScanHistory = (projectId: string) =>
+  tryInvoke<unknown[]>("get_scan_history", { projectId }, []);
+
+// --- Docker ---------------------------------------------------------------
+export const listContainers = () =>
+  tryInvoke<ContainerInfo[]>("list_containers", undefined, []);
+export const runHttpProbes = (targetUrl: string) =>
+  invoke<unknown>("run_http_probes", { targetUrl });
+
+// --- Load lab -------------------------------------------------------------
+export const runLoadTest = (
+  config: { pattern: string; virtual_users: number; duration_secs: number; target_url: string; chaos: boolean; path?: string },
+  onBucket: (b: unknown) => void,
+) =>
+  invoke<LoadResult>("run_load_test", { config, projectId: "demo" }).then((r) => r);
+
+// --- Certification --------------------------------------------------------
+export const evaluateCertification = (projectId: string) =>
+  invoke<{ pillars: Pillars; ready: boolean; report_md: string }>("evaluate_certification", { projectId });
+
+// --- Execution Plan -------------------------------------------------------
+export const generatePlan = (projectId: string, scanRunId?: string) =>
+  invoke<{ id: string; status: string; steps: unknown[] }>("generate_plan", { projectId, scanRunId });
+export const getLatestPlan = (projectId: string) =>
+  tryInvoke<unknown>("get_latest_plan", { projectId }, null);
+export const applyPlan = (planId: string) => invoke("apply_plan", { planId });
+export const revertPlan = (planId: string) => invoke("revert_plan", { planId });
+
+// --- Packages ---------------------------------------------------------------
+export const auditPackages = (projectId: string) =>
+  invoke<{ ecosystem: string; name: string; installed: string; latest: string | null; outdated: boolean; cves: string[] }[]>(
+    "audit_packages", { projectId });
+export const upgradePackages = (projectId: string) =>
+  invoke<number>("upgrade_packages", { projectId });
+
+// --- Preview ----------------------------------------------------------------
+export const openPreview = (url: string) => invoke("open_preview", { url });
+export const previewDevtools = () => invoke("preview_devtools");
+
+// --- Settings: AI / GitHub / updater ----------------------------------------
+export const saveAiProvider = (kind: string, baseUrl: string, model: string, apiKey: string) =>
+  invoke("save_ai_provider", { kind, baseUrl, model, apiKey });
+export const githubSaveToken = (token: string) => invoke("github_save_token", { token });
+export const githubPushFix = (projectId: string, planId: string, ownerRepo: string, baseBranch: string) =>
+  invoke<{ branch: string; pr_url: string }>("github_push_fix", { projectId, planId, ownerRepo, baseBranch });
+export const checkAppUpdate = () =>
+  invoke<{ available: boolean; version: string | null }>("check_app_update");
+
+export { inTauri };
+export type { Finding };

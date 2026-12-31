@@ -1,0 +1,16 @@
+[package]
+name = "meerkat-mcp"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "MeerkatGuard MCP server: lets AI agents inspect local audit state safely"
+
+[dependencies]
+meerkat-core = { path = "../../crates/meerkat-core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "time"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "sqlite"] }
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }

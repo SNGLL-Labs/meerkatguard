@@ -1,0 +1,17 @@
+target/
+node_modules/
+web/out/
+web/.next/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.test
+dist/
+*.key
+*.key.pub
+.meerkatguard-updater/
+apps/desktop/src-tauri/gen/
+*.tsbuildinfo
+src-tauri/target/
+.DS_Store

@@ -1,0 +1,1140 @@
+use serde::Serialize;
+use sqlx::Row;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+pub struct AppState {
+    pub pool: Mutex<Option<sqlx::SqlitePool>>,
+    pub pin_lock: Mutex<meerkat_core::security::PinLock>,
+    pub skills_dir: Mutex<Option<PathBuf>>,
+}
+
+fn pool(state: &AppState) -> Result<sqlx::SqlitePool, String> {
+    state
+        .pool
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "database not initialized".to_string())
+}
+
+fn require_unlocked(state: &AppState) -> Result<(), String> {
+    state
+        .pin_lock
+        .lock()
+        .unwrap()
+        .require_unlocked()
+        .map_err(|e| e.to_string())
+}
+
+fn skills_dir(state: &AppState) -> Result<PathBuf, String> {
+    state
+        .skills_dir
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "skills directory not found (set MEERKATGUARD_SKILLS)".to_string())
+}
+
+#[derive(Serialize)]
+pub struct PinStatus {
+    pub configured: bool,
+    pub unlocked: bool,
+}
+
+#[tauri::command]
+pub async fn pin_status(state: State<'_, AppState>) -> Result<PinStatus, String> {
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT argon2_phc FROM pin_config WHERE id=1")
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let configured = row.is_some();
+    let unlocked = state.pin_lock.lock().unwrap().is_unlocked() || !configured;
+    Ok(PinStatus {
+        configured,
+        unlocked,
+    })
+}
+
+#[tauri::command]
+pub async fn pin_setup(state: State<'_, AppState>, pin: String) -> Result<(), String> {
+    let phc = meerkat_core::security::pin::hash_pin(&pin).map_err(|e| e.to_string())?;
+    let pool = pool(&state)?;
+    let mut salt_bytes = [0u8; 16];
+    {
+        use rand::RngCore;
+        rand::thread_rng().fill_bytes(&mut salt_bytes);
+    }
+    // Wrap a random data key under a PIN-derived key (plan D6 fallback path).
+    let wrapping = meerkat_core::security::Vault::derive_wrapping_key(&pin, &salt_bytes);
+    let mut dek = [0u8; 32];
+    {
+        use rand::RngCore;
+        rand::thread_rng().fill_bytes(&mut dek);
+    }
+    let (nonce, wrapped) =
+        meerkat_core::security::Vault::encrypt(&wrapping, &dek).map_err(|e| e.to_string())?;
+    let mut stored = nonce;
+    stored.extend_from_slice(&wrapped);
+    sqlx::query("INSERT INTO pin_config(id,argon2_phc,salt,wrapped_dek,failed_attempts,created_at) VALUES(1,?,?,?,0,?) ON CONFLICT(id) DO UPDATE SET argon2_phc=excluded.argon2_phc, salt=excluded.salt, wrapped_dek=excluded.wrapped_dek")
+        .bind(&phc).bind(hex::encode(salt_bytes)).bind(stored).bind(chrono::Utc::now().to_rfc3339())
+        .execute(&pool).await.map_err(|e| e.to_string())?;
+    state.pin_lock.lock().unwrap().unlock();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pin_unlock(state: State<'_, AppState>, pin: String) -> Result<(), String> {
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT argon2_phc FROM pin_config WHERE id=1")
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("PIN not configured")?;
+    let phc: String = row.try_get("argon2_phc").map_err(|e| e.to_string())?;
+    if !meerkat_core::security::pin::verify_pin(&pin, &phc) {
+        return Err("invalid PIN".into());
+    }
+    state.pin_lock.lock().unwrap().unlock();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn pin_lock(state: State<'_, AppState>) {
+    state.pin_lock.lock().unwrap().lock();
+}
+
+// --- Workspaces / projects -------------------------------------------------
+
+#[tauri::command]
+pub async fn list_workspaces(
+    state: State<'_, AppState>,
+) -> Result<Vec<meerkat_core::db::Workspace>, String> {
+    require_unlocked(&state)?;
+    meerkat_core::db::list_workspaces(&pool(&state)?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn create_workspace(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    require_unlocked(&state)?;
+    meerkat_core::db::create_workspace(&pool(&state)?, &name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_projects(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<meerkat_core::db::Project>, String> {
+    require_unlocked(&state)?;
+    meerkat_core::db::list_projects(&pool(&state)?, workspace_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_project(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    root_path: String,
+) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let root = Path::new(&root_path)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    // Ensure a default workspace exists when the UI passes the placeholder.
+    let pool = pool(&state)?;
+    let ws_id = if workspace_id == "default" {
+        match meerkat_core::db::list_workspaces(&pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .next()
+        {
+            Some(w) => w.id,
+            None => meerkat_core::db::create_workspace(&pool, "My projects")
+                .await
+                .map_err(|e| e.to_string())?,
+        }
+    } else {
+        workspace_id
+    };
+    let stack = meerkat_core::projects::detect_stack(&root);
+    let stack_json = serde_json::to_string(&stack).map_err(|e| e.to_string())?;
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "project".into());
+    meerkat_core::db::create_project(
+        &pool,
+        &ws_id,
+        &name,
+        &root.display().to_string(),
+        &stack_json,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+// --- System ----------------------------------------------------------------
+
+#[tauri::command]
+pub async fn detect_tools(
+    state: State<'_, AppState>,
+    context_tools: Vec<String>,
+) -> Result<Vec<meerkat_core::system::ToolStatus>, String> {
+    require_unlocked(&state)?;
+    let ctx: Vec<&str> = context_tools.iter().map(|s| s.as_str()).collect();
+    Ok(meerkat_core::system::detect_tools(&ctx).await)
+}
+
+#[tauri::command]
+pub async fn install_tool(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tool: String,
+) -> Result<i32, String> {
+    require_unlocked(&state)?;
+    let spec = meerkat_core::security::install_command(&tool).map_err(|e| e.to_string())?;
+    let app2 = app.clone();
+    let label = format!("$ {}", spec.label);
+    let _ = app.emit("system://log", label);
+    let code = meerkat_core::system::run_install(spec, move |line| {
+        let _ = app2.emit("system://log", line);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(code)
+}
+
+// --- Skills / scan ---------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct SkillDto {
+    pub slug: String,
+    pub title: String,
+    pub category: String,
+    pub severity_default: String,
+    pub enabled: bool,
+}
+
+#[tauri::command]
+pub async fn list_skills(state: State<'_, AppState>) -> Result<Vec<SkillDto>, String> {
+    require_unlocked(&state)?;
+    let dir = skills_dir(&state)?;
+    let skills = meerkat_core::skills::load_skills(&dir).map_err(|e| e.to_string())?;
+    Ok(skills
+        .into_iter()
+        .map(|s| SkillDto {
+            slug: s.meta.slug.clone(),
+            title: s.meta.title.clone(),
+            category: s.meta.category.clone(),
+            severity_default: s.meta.severity_default.clone(),
+            enabled: true,
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+pub struct ScanSummaryDto {
+    pub found: usize,
+    pub fixed: usize,
+    pub action_required: Vec<String>,
+    pub findings: Vec<meerkat_core::scanner::Finding>,
+    pub tree_hash: String,
+}
+
+#[tauri::command]
+pub async fn run_scan(
+    state: State<'_, AppState>,
+    project_id: String,
+    mode: String,
+    skill_slugs: Option<Vec<String>>,
+) -> Result<ScanSummaryDto, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
+        .bind(&project_id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let root_path: String = match row {
+        Some(r) => r.try_get("root_path").map_err(|e| e.to_string())?,
+        None => return Err(format!("project {project_id} not found — add it first")),
+    };
+    let root = Path::new(&root_path);
+    let dir = skills_dir(&state)?;
+    let all = meerkat_core::skills::load_skills(&dir).map_err(|e| e.to_string())?;
+    let selected: Vec<_> = all
+        .into_iter()
+        .map(|s| {
+            let on = mode != "manual"
+                || skill_slugs
+                    .as_ref()
+                    .map(|v| v.contains(&s.meta.slug))
+                    .unwrap_or(true);
+            (s, on)
+        })
+        .collect();
+    let findings = meerkat_core::scanner::scan_project_deterministic(root, &selected);
+    let tree = meerkat_core::projects::tree_hash(root);
+
+    let scan_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let skill_set: Vec<&str> = selected
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(s, _)| s.meta.slug.as_str())
+        .collect();
+    sqlx::query("INSERT INTO scan_runs(id,project_id,mode,skill_set_json,tree_hash,status,started_at,finished_at) VALUES(?,?,?,?,?,'completed',?,?)")
+        .bind(&scan_id).bind(&project_id).bind(&mode)
+        .bind(serde_json::to_string(&skill_set).unwrap_or_default())
+        .bind(&tree).bind(&now).bind(&now)
+        .execute(&pool).await.map_err(|e| e.to_string())?;
+    for f in &findings {
+        meerkat_core::db::insert_finding(
+            &pool,
+            &scan_id,
+            &f.skill_slug,
+            f.verdict.as_str(),
+            &f.severity,
+            &f.title,
+            &serde_json::to_string(&f.evidence).unwrap_or_else(|_| "[]".into()),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    let found = findings
+        .iter()
+        .filter(|f| f.verdict == meerkat_core::scanner::Verdict::Fail)
+        .count();
+    let action_required: Vec<String> = findings
+        .iter()
+        .filter(|f| f.verdict == meerkat_core::scanner::Verdict::Fail)
+        .take(10)
+        .map(|f| f.title.clone())
+        .collect();
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&project_id),
+        "scan",
+        &format!("scan {scan_id}: {found} failing, tree {tree}"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(ScanSummaryDto {
+        found,
+        fixed: 0,
+        action_required,
+        findings,
+        tree_hash: tree,
+    })
+}
+
+#[tauri::command]
+pub async fn get_scan_history(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<serde_json::Value>, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let rows = sqlx::query("SELECT id,status,started_at,finished_at,tree_hash FROM scan_runs WHERE project_id=? ORDER BY started_at DESC LIMIT 50")
+        .bind(&project_id).fetch_all(&pool).await.map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.try_get::<String, _>("id").unwrap_or_default(),
+                "status": r.try_get::<String, _>("status").unwrap_or_default(),
+                "started_at": r.try_get::<String, _>("started_at").unwrap_or_default(),
+                "tree_hash": r.try_get::<String, _>("tree_hash").unwrap_or_default(),
+            })
+        })
+        .collect())
+}
+
+// --- Docker / browser ------------------------------------------------------
+
+#[tauri::command]
+pub async fn list_containers(
+    state: State<'_, AppState>,
+) -> Result<Vec<meerkat_core::docker::ContainerInfo>, String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    rt.list().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_http_probes(
+    state: State<'_, AppState>,
+    target_url: String,
+) -> Result<meerkat_core::browser::BrowserTestReport, String> {
+    require_unlocked(&state)?;
+    meerkat_core::load::validate_target(&target_url, false).map_err(|e| e.to_string())?;
+    Ok(meerkat_core::browser::http_probes(&target_url).await)
+}
+
+// --- Load lab --------------------------------------------------------------
+
+#[tauri::command]
+pub async fn run_load_test(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    config: meerkat_core::load::LoadConfig,
+) -> Result<meerkat_core::load::LoadResult, String> {
+    require_unlocked(&state)?;
+    meerkat_core::load::validate_target(&config.target_url, false).map_err(|e| e.to_string())?;
+    let pool = pool(&state)?;
+    let test_id = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO load_tests(id,project_id,pattern,virtual_users,duration_secs,target_url,chaos,status,created_at) VALUES(?,?,?,?,?,?,?,'running',?)")
+        .bind(&test_id).bind(&project_id).bind(format!("{:?}", config.pattern).to_ascii_lowercase())
+        .bind(config.virtual_users as i64).bind(config.duration_secs as i64)
+        .bind(&config.target_url).bind(config.chaos as i64).bind(chrono::Utc::now().to_rfc3339())
+        .execute(&pool).await.map_err(|e| e.to_string())?;
+
+    let app2 = app.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let result = meerkat_core::load::run_load_test(config, stop, move |bucket| {
+        let _ = app2.emit("load://bucket", bucket);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query(
+        "UPDATE load_tests SET status='completed', finished_at=?, result_json=? WHERE id=?",
+    )
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(serde_json::to_string(&result).unwrap_or_default())
+    .bind(&test_id)
+    .execute(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    for b in &result.buckets {
+        sqlx::query("INSERT INTO load_buckets(id,load_test_id,bucket_start,rps,p50_ms,p95_ms,p99_ms,err_rate) VALUES(?,?,?,?,?,?,?,?)")
+            .bind(uuid::Uuid::new_v4().to_string()).bind(&test_id).bind(b.second.to_string())
+            .bind(b.rps).bind(b.p50_ms).bind(b.p95_ms).bind(b.p99_ms).bind(b.err_rate)
+            .execute(&pool).await.ok();
+    }
+    Ok(result)
+}
+
+// --- Certification ---------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct CertificationDto {
+    pub pillars: meerkat_core::certify::Pillars,
+    pub ready: bool,
+    pub report_md: String,
+    pub tree_hash: String,
+}
+
+#[tauri::command]
+pub async fn evaluate_certification(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<CertificationDto, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
+        .bind(&project_id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let root_path: String = match row {
+        Some(r) => r.try_get("root_path").map_err(|e| e.to_string())?,
+        None => return Err(format!("project {project_id} not found")),
+    };
+    let root = Path::new(&root_path);
+    let tree = meerkat_core::projects::tree_hash(root);
+
+    // Latest scan findings for this project.
+    let scan =
+        sqlx::query("SELECT id FROM scan_runs WHERE project_id=? ORDER BY started_at DESC LIMIT 1")
+            .bind(&project_id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    let mut findings: Vec<meerkat_core::scanner::Finding> = Vec::new();
+    if let Some(scan_row) = scan {
+        let scan_id: String = scan_row.try_get("id").map_err(|e| e.to_string())?;
+        let rows = sqlx::query("SELECT skill_slug,verdict,severity,title,evidence_json FROM findings WHERE scan_run_id=?")
+            .bind(&scan_id).fetch_all(&pool).await.map_err(|e| e.to_string())?;
+        for r in rows {
+            let ev_json: String = r.try_get("evidence_json").unwrap_or_else(|_| "[]".into());
+            findings.push(meerkat_core::scanner::Finding {
+                skill_slug: r.try_get("skill_slug").unwrap_or_default(),
+                verdict: match r
+                    .try_get::<String, _>("verdict")
+                    .unwrap_or_default()
+                    .as_str()
+                {
+                    "pass" => meerkat_core::scanner::Verdict::Pass,
+                    "fail" => meerkat_core::scanner::Verdict::Fail,
+                    "not_applicable" => meerkat_core::scanner::Verdict::NotApplicable,
+                    _ => meerkat_core::scanner::Verdict::Unknown,
+                },
+                severity: r.try_get("severity").unwrap_or_default(),
+                title: r.try_get("title").unwrap_or_default(),
+                evidence: serde_json::from_str(&ev_json).unwrap_or_default(),
+            });
+        }
+    }
+
+    let packages = meerkat_core::projects::parse_packages(root);
+    let outdated_with_cve: usize = sqlx::query(
+        "SELECT COUNT(*) AS n FROM package_audits WHERE project_id=? AND outdated=1 AND cve_json IS NOT NULL AND cve_json != '[]'",
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await
+    .map(|r| r.try_get::<i64, _>("n").unwrap_or(0).max(0) as usize)
+    .unwrap_or(0);
+    let browser_passed = sqlx::query(
+        "SELECT COUNT(*) AS n FROM browser_tests WHERE project_id=? AND status='passed'",
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await
+    .map(|r| r.try_get::<i64, _>("n").unwrap_or(0) > 0)
+    .unwrap_or(false);
+    let load_passed = sqlx::query("SELECT result_json FROM load_tests WHERE project_id=? AND status='completed' ORDER BY created_at DESC LIMIT 1")
+        .bind(&project_id).fetch_optional(&pool).await.map(|o| o.map(|r| {
+            let j: String = r.try_get("result_json").unwrap_or_default();
+            let v: serde_json::Value = serde_json::from_str(&j).unwrap_or(serde_json::json!({}));
+            let p95 = v.get("p95_ms").and_then(|x| x.as_f64()).unwrap_or(f64::MAX);
+            let err = v.get("error_rate").and_then(|x| x.as_f64()).unwrap_or(1.0);
+            p95 < 1000.0 && err < 0.01
+        }).unwrap_or(false)).unwrap_or(false);
+
+    let pillars = meerkat_core::certify::evaluate_pillars(
+        &findings,
+        outdated_with_cve,
+        packages.iter().filter(|p| p.outdated).count(),
+        false,
+        browser_passed,
+        load_passed,
+    );
+    let ready = pillars.all_green();
+    let report_md = meerkat_core::certify::render_report_md(
+        root.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .as_deref()
+            .unwrap_or("project"),
+        &tree,
+        &pillars,
+        &findings,
+        &chrono::Utc::now().to_rfc3339(),
+    );
+    if ready {
+        let report_json =
+            serde_json::to_string(&serde_json::json!({"pillars": pillars, "tree_hash": tree}))
+                .unwrap_or_default();
+        sqlx::query("INSERT INTO certifications(id,project_id,tree_hash,pillars_json,report_md,report_json,issued_at,skill_set_hash) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(project_id,tree_hash) DO UPDATE SET report_md=excluded.report_md, issued_at=excluded.issued_at")
+            .bind(uuid::Uuid::new_v4().to_string()).bind(&project_id).bind(&tree)
+            .bind(serde_json::to_string(&pillars).unwrap_or_default())
+            .bind(&report_md).bind(&report_json).bind(chrono::Utc::now().to_rfc3339()).bind(&tree)
+            .execute(&pool).await.map_err(|e| e.to_string())?;
+    }
+    Ok(CertificationDto {
+        pillars,
+        ready,
+        report_md,
+        tree_hash: tree,
+    })
+}
+
+// --- Execution Plan (generate → review → apply → revert) -------------------
+
+#[derive(Serialize)]
+pub struct StepDto {
+    pub id: String,
+    pub title: String,
+    pub rationale: String,
+    pub target_path: String,
+    pub diff_text: String,
+    pub status: String,
+}
+
+#[derive(Serialize)]
+pub struct PlanDto {
+    pub id: String,
+    pub project_id: String,
+    pub scan_run_id: String,
+    pub status: String,
+    pub steps: Vec<StepDto>,
+}
+
+async fn project_root(pool: &sqlx::SqlitePool, project_id: &str) -> Result<PathBuf, String> {
+    let row = sqlx::query("SELECT root_path FROM projects WHERE id=?")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("project {project_id} not found"))?;
+    let p: String = row.try_get("root_path").map_err(|e| e.to_string())?;
+    Ok(PathBuf::from(p))
+}
+
+async fn load_plan(pool: &sqlx::SqlitePool, plan_id: &str) -> Result<PlanDto, String> {
+    let row = sqlx::query("SELECT project_id,scan_run_id,status FROM execution_plans WHERE id=?")
+        .bind(plan_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("plan {plan_id} not found"))?;
+    let steps = sqlx::query(
+        "SELECT id,title,rationale,target_path,diff_text,status FROM plan_steps WHERE plan_id=? ORDER BY ord",
+    )
+    .bind(plan_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(PlanDto {
+        id: plan_id.to_string(),
+        project_id: row.try_get("project_id").unwrap_or_default(),
+        scan_run_id: row.try_get("scan_run_id").unwrap_or_default(),
+        status: row.try_get("status").unwrap_or_default(),
+        steps: steps
+            .iter()
+            .map(|r| StepDto {
+                id: r.try_get("id").unwrap_or_default(),
+                title: r.try_get("title").unwrap_or_default(),
+                rationale: r.try_get("rationale").unwrap_or_default(),
+                target_path: r.try_get("target_path").unwrap_or_default(),
+                diff_text: r.try_get("diff_text").unwrap_or_default(),
+                status: r.try_get("status").unwrap_or_default(),
+            })
+            .collect(),
+    })
+}
+
+#[tauri::command]
+pub async fn generate_plan(
+    state: State<'_, AppState>,
+    project_id: String,
+    scan_run_id: Option<String>,
+) -> Result<PlanDto, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    let scan_id = match scan_run_id {
+        Some(s) => s,
+        None => sqlx::query(
+            "SELECT id FROM scan_runs WHERE project_id=? ORDER BY started_at DESC LIMIT 1",
+        )
+        .bind(&project_id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no scan yet — run a scan first")?
+        .try_get::<String, _>("id")
+        .map_err(|e| e.to_string())?,
+    };
+    let rows = sqlx::query(
+        "SELECT skill_slug,verdict,severity,title,evidence_json FROM findings WHERE scan_run_id=? AND verdict='fail'",
+    )
+    .bind(&scan_id)
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let findings: Vec<meerkat_core::scanner::Finding> = rows
+        .iter()
+        .map(|r| meerkat_core::scanner::Finding {
+            skill_slug: r.try_get("skill_slug").unwrap_or_default(),
+            verdict: meerkat_core::scanner::Verdict::Fail,
+            severity: r.try_get("severity").unwrap_or_default(),
+            title: r.try_get("title").unwrap_or_default(),
+            evidence: serde_json::from_str(
+                &r.try_get::<String, _>("evidence_json")
+                    .unwrap_or_else(|_| "[]".into()),
+            )
+            .unwrap_or_default(),
+        })
+        .collect();
+    if findings.is_empty() {
+        return Err("no failing findings in this scan — nothing to plan".into());
+    }
+
+    // Try the configured AI provider first; fall back to deterministic fixes.
+    let mut steps: Vec<meerkat_core::repair::PlanStep> = Vec::new();
+    let provider = sqlx::query("SELECT kind,base_url,default_model FROM ai_providers LIMIT 1")
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten();
+    if let Some(p) = provider {
+        let kind: String = p.try_get("kind").unwrap_or_default();
+        let vault = meerkat_core::security::Vault::new("MeerkatGuard");
+        if let Ok(Some(key)) = vault.read_keychain(&format!("ai:{kind}")) {
+            if !key.is_empty() {
+                let mut ctx = String::new();
+                let mut seen = std::collections::HashSet::new();
+                for f in &findings {
+                    for ev in &f.evidence {
+                        if seen.insert(ev.path.clone()) && seen.len() <= 5 {
+                            if let Ok(abs) = meerkat_core::security::canonical_project_file(
+                                &root,
+                                Path::new(&ev.path),
+                            ) {
+                                if let Ok(content) = std::fs::read_to_string(&abs) {
+                                    ctx.push_str(&meerkat_core::ai::AiClient::wrap_untrusted(
+                                        &ev.path, &content, 8000,
+                                    ));
+                                    ctx.push('\n');
+                                }
+                            }
+                        }
+                    }
+                }
+                let summary = findings
+                    .iter()
+                    .map(|f| format!("{}: {}", f.skill_slug, f.title))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let cfg = meerkat_core::ai::AiProviderConfig {
+                    kind: kind.clone(),
+                    base_url: p.try_get("base_url").unwrap_or_default(),
+                    default_model: p.try_get("default_model").unwrap_or_default(),
+                    api_key: key,
+                };
+                let client = meerkat_core::ai::AiClient::new(cfg);
+                if let Ok(mut ai_steps) = client.propose_plan(&summary, &ctx).await {
+                    for s in &mut ai_steps {
+                        // Validate path + compute review diff against current content.
+                        if meerkat_core::security::canonical_project_file(
+                            &root,
+                            Path::new(&s.target_path),
+                        )
+                        .is_err()
+                        {
+                            continue;
+                        }
+                        let old =
+                            std::fs::read_to_string(root.join(&s.target_path)).unwrap_or_default();
+                        s.diff_text = meerkat_core::repair::unified_diff(
+                            &old,
+                            &s.new_content,
+                            &s.target_path,
+                        );
+                    }
+                    ai_steps
+                        .retain(|s| !s.diff_text.is_empty() && s.new_content.len() <= 512 * 1024);
+                    steps = ai_steps;
+                }
+            }
+        }
+    }
+    if steps.is_empty() {
+        steps = meerkat_core::repair::generate_deterministic_plan(&root, &findings);
+    }
+    if steps.is_empty() {
+        return Err("no applicable fixes generated (deterministic rules cover secrets/CORS/cookie-flags/log-leaks; configure an AI provider in Settings for the rest)".into());
+    }
+
+    let plan_id = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO execution_plans(id,scan_run_id,project_id,status,created_at) VALUES(?,?,?,'proposed',?)")
+        .bind(&plan_id).bind(&scan_id).bind(&project_id).bind(chrono::Utc::now().to_rfc3339())
+        .execute(&pool).await.map_err(|e| e.to_string())?;
+    for (i, s) in steps.iter().enumerate() {
+        sqlx::query("INSERT INTO plan_steps(id,plan_id,ord,title,rationale,diff_text,target_path,status,new_content) VALUES(?,?,?,?,?,?,?,'pending',?)")
+            .bind(uuid::Uuid::new_v4().to_string()).bind(&plan_id).bind(i as i64)
+            .bind(&s.title).bind(&s.rationale).bind(&s.diff_text).bind(&s.target_path).bind(&s.new_content)
+            .execute(&pool).await.map_err(|e| e.to_string())?;
+    }
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&project_id),
+        "plan",
+        &format!("plan {plan_id}: {} steps proposed", steps.len()),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    load_plan(&pool, &plan_id).await
+}
+
+#[tauri::command]
+pub async fn get_latest_plan(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Option<PlanDto>, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let row = sqlx::query(
+        "SELECT id FROM execution_plans WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&project_id)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    match row {
+        Some(r) => Ok(Some(
+            load_plan(
+                &pool,
+                &r.try_get::<String, _>("id").map_err(|e| e.to_string())?,
+            )
+            .await?,
+        )),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub async fn apply_plan(state: State<'_, AppState>, plan_id: String) -> Result<PlanDto, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let plan = load_plan(&pool, &plan_id).await?;
+    let root = project_root(&pool, &plan.project_id).await?;
+    let rows = sqlx::query("SELECT id,title,target_path,new_content FROM plan_steps WHERE plan_id=? AND status='pending' ORDER BY ord")
+        .bind(&plan_id).fetch_all(&pool).await.map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Err("no pending steps to apply".into());
+    }
+    let git_before = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    for r in &rows {
+        let step_id: String = r.try_get("id").map_err(|e| e.to_string())?;
+        let step = meerkat_core::repair::PlanStep {
+            title: r.try_get("title").unwrap_or_default(),
+            rationale: String::new(),
+            target_path: r.try_get("target_path").map_err(|e| e.to_string())?,
+            diff_text: String::new(),
+            new_content: r.try_get("new_content").map_err(|e| e.to_string())?,
+            source: "plan".into(),
+        };
+        let backup = meerkat_core::repair::apply_step(&root, &step).map_err(|e| e.to_string())?;
+        sqlx::query("UPDATE plan_steps SET status='applied', backup_content=? WHERE id=?")
+            .bind(&backup)
+            .bind(&step_id)
+            .execute(&pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    sqlx::query("INSERT INTO repairs(id,plan_id,applied_at,git_ref_before) VALUES(?,?,?,?)")
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&plan_id)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(git_before)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE execution_plans SET status='applied', applied_at=? WHERE id=?")
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(&plan_id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&plan.project_id),
+        "repair",
+        &format!("plan {plan_id} applied ({} steps)", rows.len()),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    load_plan(&pool, &plan_id).await
+}
+
+#[tauri::command]
+pub async fn revert_plan(state: State<'_, AppState>, plan_id: String) -> Result<PlanDto, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let plan = load_plan(&pool, &plan_id).await?;
+    let root = project_root(&pool, &plan.project_id).await?;
+    let rows = sqlx::query(
+        "SELECT id,target_path,backup_content FROM plan_steps WHERE plan_id=? AND status='applied'",
+    )
+    .bind(&plan_id)
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    for r in &rows {
+        let Some(backup) = r
+            .try_get::<Option<String>, _>("backup_content")
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        let target: String = r.try_get("target_path").map_err(|e| e.to_string())?;
+        meerkat_core::repair::revert_step(&root, &target, &backup).map_err(|e| e.to_string())?;
+        let id: String = r.try_get("id").map_err(|e| e.to_string())?;
+        sqlx::query("UPDATE plan_steps SET status='reverted' WHERE id=?")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    sqlx::query("UPDATE repairs SET reverted=1 WHERE plan_id=?")
+        .bind(&plan_id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE execution_plans SET status='reverted' WHERE id=?")
+        .bind(&plan_id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&plan.project_id),
+        "revert",
+        &format!("plan {plan_id} reverted"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    load_plan(&pool, &plan_id).await
+}
+
+// --- Packages: audit (registries + OSV) and upgrade -------------------------
+
+#[tauri::command]
+pub async fn audit_packages(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<meerkat_core::projects::PackageAudit>, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    let mut packages = meerkat_core::projects::parse_packages(&root);
+    meerkat_core::projects::enrich_packages(&mut packages).await;
+    sqlx::query("DELETE FROM package_audits WHERE project_id=?")
+        .bind(&project_id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    for p in &packages {
+        sqlx::query("INSERT INTO package_audits(id,project_id,ecosystem,name,installed,latest,outdated,cve_json,checked_at) VALUES(?,?,?,?,?,?,?,?,?)")
+            .bind(uuid::Uuid::new_v4().to_string()).bind(&project_id).bind(&p.ecosystem).bind(&p.name)
+            .bind(&p.installed).bind(&p.latest).bind(p.outdated as i64)
+            .bind(serde_json::to_string(&p.cves).unwrap_or_else(|_| "[]".into()))
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&pool).await.map_err(|e| e.to_string())?;
+    }
+    Ok(packages)
+}
+
+#[tauri::command]
+pub async fn upgrade_packages(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<i32, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    let (program, args): (&str, &[&str]) = if root.join("package.json").exists() {
+        match root.join("pnpm-lock.yaml").exists() {
+            true => ("pnpm", &["update"]),
+            false => ("npm", &["update"]),
+        }
+    } else if root.join("Cargo.toml").exists() {
+        ("cargo", &["update"])
+    } else if root.join("go.mod").exists() {
+        ("go", &["mod", "tidy"])
+    } else if root.join("requirements.txt").exists() {
+        ("pip3", &["install", "-r", "requirements.txt", "--upgrade"])
+    } else {
+        return Err("no recognized package manifest in project root".into());
+    };
+    let spec = meerkat_core::security::allowlisted_command(program, args)
+        // `go mod tidy` / pip install are allowlisted by subcommand; fall back to the raw spec if needed.
+        .unwrap_or(meerkat_core::security::CommandSpec {
+            program: program.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            label: format!("{program} {}", args.join(" ")),
+        });
+    // Run in the project dir with streamed logs (no shell).
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut child = tokio::process::Command::new(&spec.program)
+        .args(&spec.args)
+        .current_dir(&root)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to start {}: {e}", spec.program))?;
+    let app2 = app.clone();
+    if let Some(stdout) = child.stdout.take() {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let _ = app2.emit("system://log", line);
+            }
+        });
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    Ok(status.code().unwrap_or(-1))
+}
+
+// --- Embedded preview + native DevTools -------------------------------------
+
+#[tauri::command]
+pub async fn open_preview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
+    meerkat_core::load::validate_target(&url, false).map_err(|e| e.to_string())?;
+    if let Some(win) = app.get_webview_window("preview") {
+        let _ = win.close();
+    }
+    let parsed: tauri::Url = url.parse().map_err(|e| format!("invalid url: {e}"))?;
+    tauri::WebviewWindowBuilder::new(&app, "preview", tauri::WebviewUrl::External(parsed))
+        .title(format!("MeerkatGuard Preview — {url}"))
+        .inner_size(1100.0, 750.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn preview_devtools(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
+    let win = app
+        .get_webview_window("preview")
+        .ok_or("no preview window — open the preview first")?;
+    win.open_devtools();
+    Ok(())
+}
+
+// --- AI providers + GitHub --------------------------------------------------
+
+#[tauri::command]
+pub async fn save_ai_provider(
+    state: State<'_, AppState>,
+    kind: String,
+    base_url: String,
+    model: String,
+    api_key: String,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
+    let vault = meerkat_core::security::Vault::new("MeerkatGuard");
+    vault
+        .store_keychain(&format!("ai:{kind}"), &api_key)
+        .map_err(|e| format!("keychain storage failed ({e}); provider key was NOT saved"))?;
+    let pool = pool(&state)?;
+    sqlx::query(
+        "INSERT INTO ai_providers(id,kind,base_url,default_model) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET base_url=excluded.base_url, default_model=excluded.default_model",
+    )
+    .bind(&kind).bind(&kind).bind(&base_url).bind(&model)
+    .execute(&pool).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn github_save_token(state: State<'_, AppState>, token: String) -> Result<(), String> {
+    require_unlocked(&state)?;
+    if token.trim().is_empty() {
+        return Err("token is empty".into());
+    }
+    meerkat_core::security::Vault::new("MeerkatGuard")
+        .store_keychain("github", token.trim())
+        .map_err(|e| format!("keychain storage failed ({e}); token was NOT saved"))
+}
+
+#[derive(Serialize)]
+pub struct GithubPushResult {
+    pub branch: String,
+    pub pr_url: String,
+}
+
+#[tauri::command]
+pub async fn github_push_fix(
+    state: State<'_, AppState>,
+    project_id: String,
+    plan_id: String,
+    owner_repo: String,
+    base_branch: String,
+) -> Result<GithubPushResult, String> {
+    require_unlocked(&state)?;
+    meerkat_core::github::validate_owner_repo(&owner_repo).map_err(|e| e.to_string())?;
+    let token = meerkat_core::security::Vault::new("MeerkatGuard")
+        .read_keychain("github")
+        .map_err(|e| e.to_string())?
+        .filter(|t| !t.is_empty())
+        .ok_or("no GitHub token stored — save one in Settings first")?;
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    let _ = root;
+    let rows = sqlx::query("SELECT target_path,new_content FROM plan_steps WHERE plan_id=? AND status IN ('applied','pending') ORDER BY ord")
+        .bind(&plan_id).fetch_all(&pool).await.map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Err("plan has no steps to push".into());
+    }
+    let files: Vec<(String, String)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.try_get::<String, _>("target_path").unwrap_or_default(),
+                r.try_get::<String, _>("new_content").unwrap_or_default(),
+            )
+        })
+        .collect();
+    let client = meerkat_core::github::GithubClient::new(token);
+    let (branch, pr_url) = client
+        .push_plan_fix(
+            &owner_repo,
+            &base_branch,
+            "fix: MeerkatGuard security repairs",
+            &files,
+            &format!("Applied locally from MeerkatGuard Execution Plan `{plan_id}`. Review the diffs before merging; re-run MeerkatGuard scans after merge."),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&project_id),
+        "github",
+        &format!("pushed {branch} → {pr_url}"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(GithubPushResult { branch, pr_url })
+}
+
+// --- App self-update (signed Tauri updater) ---------------------------------
+
+#[derive(Serialize)]
+pub struct UpdateInfo {
+    pub available: bool,
+    pub version: Option<String>,
+}
+
+#[tauri::command]
+pub async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UpdateInfo, String> {
+    require_unlocked(&state)?;
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await.map_err(|e| e.to_string())? {
+        Some(update) => {
+            let version = update.version.clone();
+            update
+                .download_and_install(|_chunk, _total| {}, || {})
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(UpdateInfo {
+                available: true,
+                version: Some(version),
+            })
+        }
+        None => Ok(UpdateInfo {
+            available: false,
+            version: None,
+        }),
+    }
+}

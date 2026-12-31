@@ -1,0 +1,275 @@
+"use client";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  addProject, applyPlan, auditPackages, generatePlan, getLatestPlan, listProjects, listSkills,
+  openPreview, previewDevtools, revertPlan, runHttpProbes, runScan, upgradePackages,
+} from "@/lib/tauri";
+import type { Finding, PackageAudit, Plan, Project, ScanSummary, Skill } from "@/lib/types";
+
+const TABS = ["Overview", "Scan", "Execution Plan", "Browser", "Packages"] as const;
+
+function verdictColor(v: string) {
+  return v === "pass" ? "text-emerald-300" : v === "fail" ? "text-danger" : v === "unknown" ? "text-warn" : "text-slate-400";
+}
+
+function ProjectInner() {
+  const params = useSearchParams();
+  const projectId = params.get("id") ?? "";
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Overview");
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [mode, setMode] = useState<"automatic" | "manual">("automatic");
+  const [summary, setSummary] = useState<ScanSummary | null>(null);
+  const [targetUrl, setTargetUrl] = useState("http://localhost:3000");
+  const [probeOut, setProbeOut] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [planMsg, setPlanMsg] = useState("");
+  const [packages, setPackages] = useState<PackageAudit[]>([]);
+
+  useEffect(() => {
+    listProjects().then(setProjects).catch(() => {});
+    listSkills().then((s) => { setSkills(s); setSelected(new Set(s.map((x) => x.slug))); }).catch(() => {});
+  }, []);
+
+  async function doScan() {
+    setBusy(true);
+    try {
+      const pid = projectId || projects[0]?.id || "demo";
+      setSummary(await runScan(pid, mode, mode === "manual" ? [...selected] : undefined));
+    } catch (e) {
+      setSummary({
+        found: 0, fixed: 0, action_required: [e instanceof Error ? e.message : String(e)],
+        findings: [], tree_hash: "",
+      });
+    } finally { setBusy(false); }
+  }
+
+  async function doGeneratePlan() {
+    setPlanMsg("Generating plan… (AI provider if configured, otherwise deterministic fixes)");
+    try {
+      const pid = projectId || projects[0]?.id || "demo";
+      const p = (await generatePlan(pid)) as unknown as Plan;
+      setPlan(p);
+      setPlanMsg(`Plan ${p.id} — ${p.steps.length} step(s). Review the diffs, then Apply.`);
+    } catch (e) {
+      setPlanMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function doApplyPlan() {
+    if (!plan) return;
+    try {
+      const p = (await applyPlan(plan.id)) as unknown as Plan;
+      setPlan(p);
+      setPlanMsg("Applied. Run Re-Scan & Re-Test in Overview to verify the findings flipped.");
+    } catch (e) { setPlanMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function doRevertPlan() {
+    if (!plan) return;
+    try {
+      const p = (await revertPlan(plan.id)) as unknown as Plan;
+      setPlan(p);
+      setPlanMsg("Reverted from stored backups.");
+    } catch (e) { setPlanMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function doAuditPackages() {
+    try {
+      const pid = projectId || projects[0]?.id || "demo";
+      setPackages(await auditPackages(pid));
+    } catch (e) {
+      setPlanMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function doUpgradePackages() {
+    try {
+      const pid = projectId || projects[0]?.id || "demo";
+      const code = await upgradePackages(pid);
+      setPlanMsg(`Upgrade command finished with exit code ${code}. Re-auditing…`);
+      await doAuditPackages();
+    } catch (e) { setPlanMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function runProbes() {
+    setProbeOut("Running HTTP/browser probes…");
+    try {
+      const r = await runHttpProbes(targetUrl);
+      setProbeOut(JSON.stringify(r, null, 2));
+    } catch (e) {
+      setProbeOut(`error: ${e instanceof Error ? e.message : e}\n(in a plain browser, run the desktop app or use the MCP get_project_files tool)`);
+    }
+  }
+
+  const findings: Finding[] = summary?.findings ?? [];
+
+  return (
+    <div>
+      <h1 className="text-2xl font-bold">Project</h1>
+      <p className="text-sm text-slate-400">Workspaces & local projects · Rescan loop until every pillar is green.</p>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        {projects.map((p) => (
+          <a key={p.id} href={`/project?id=${p.id}`} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">{p.name}</a>
+        ))}
+        <AddProjectButton onDone={() => listProjects().then(setProjects).catch(() => {})} />
+      </div>
+
+      <div className="mt-5 flex gap-2 border-b border-white/10">
+        {TABS.map((t) => (
+          <button key={t} onClick={() => setTab(t)}
+            className={`px-3 py-2 text-sm ${tab === t ? "text-accent border-b-2 border-accent" : "text-slate-300"}`}>{t}</button>
+        ))}
+      </div>
+
+      {tab === "Overview" && (
+        <div className="mt-4">
+          {summary ? (
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-lg bg-panel p-4"><div className="text-3xl font-bold text-danger">{summary.found}</div><div className="text-sm text-slate-400">Found (fail)</div></div>
+              <div className="rounded-lg bg-panel p-4"><div className="text-3xl font-bold text-emerald-300">{summary.fixed}</div><div className="text-sm text-slate-400">Fixed this iteration</div></div>
+              <div className="rounded-lg bg-panel p-4"><div className="text-3xl font-bold text-warn">{summary.action_required.length}</div><div className="text-sm text-slate-400">Action required by you</div></div>
+              {summary.action_required.map((a) => <p key={a} className="col-span-3 text-sm text-warn">⚠️ {a}</p>)}
+            </div>
+          ) : <p className="text-slate-400">Run a scan to populate the executive summary.</p>}
+          <button onClick={doScan} disabled={busy} className="mt-4 rounded-md bg-accent px-4 py-2 font-semibold text-ink disabled:opacity-40">
+            {busy ? "Scanning…" : "Re-Scan & Re-Test"}
+          </button>
+        </div>
+      )}
+
+      {tab === "Scan" && (
+        <div className="mt-4">
+          <div className="flex items-center gap-3">
+            <select value={mode} onChange={(e) => setMode(e.target.value as "automatic" | "manual")} className="rounded-md bg-black/40 border border-white/10 px-2 py-1.5 text-sm">
+              <option value="automatic">Automatic — all 25 skills</option>
+              <option value="manual">Manual — selected subset</option>
+            </select>
+            <button onClick={doScan} disabled={busy} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink disabled:opacity-40">{busy ? "Scanning…" : "Run Scan"}</button>
+          </div>
+          {mode === "manual" && (
+            <div className="mt-3 grid gap-1">
+              {skills.map((s) => (
+                <label key={s.slug} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={selected.has(s.slug)} onChange={(e) => {
+                    const next = new Set(selected);
+                    if (e.target.checked) next.add(s.slug); else next.delete(s.slug);
+                    setSelected(next);
+                  }} />
+                  <span className="font-medium">{s.slug}</span> {s.title}
+                </label>
+              ))}
+              {skills.length === 0 && <p className="text-slate-500 text-sm">No skills loaded (desktop build loads /skills/*.md).</p>}
+            </div>
+          )}
+          <div className="mt-4 grid gap-2">
+            {findings.map((f) => (
+              <div key={f.skill_slug} className="rounded-lg border border-white/10 bg-panel p-3">
+                <div className="flex justify-between"><strong>{f.title}</strong><span className={verdictColor(f.verdict)}>{f.verdict}</span></div>
+                {f.evidence.map((e, i) => <div key={i} className="text-xs text-slate-400">{e.path}:{e.line ?? ""} — {e.probe} · {e.detail}</div>)}
+              </div>
+            ))}
+            {!summary && <p className="text-slate-500">No scan yet.</p>}
+          </div>
+        </div>
+      )}
+
+      {tab === "Execution Plan" && (
+        <div className="mt-4 text-sm text-slate-300">
+          <p>Repairs are proposed as an ordered plan with unified diffs. Nothing is written until you click
+          <strong> Apply</strong>; applying writes only sanitized project-relative paths, stores backups, and records a git ref so it can be reverted.
+          With an AI provider configured (Settings), the agent proposes full-file fixes; otherwise deterministic safe fixes are generated (secrets → env vars, wildcard CORS, cookie flags, credential logging).</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button onClick={doGeneratePlan} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink">Generate Plan from Latest Scan</button>
+            <button onClick={() => getLatestPlan(projectId || projects[0]?.id || "demo").then((p) => setPlan(p as Plan | null)).catch(() => {})} className="rounded-md bg-white/10 px-3 py-2">Load Latest Plan</button>
+            <button onClick={doApplyPlan} disabled={!plan || plan.status === "applied"} className="rounded-md bg-emerald-500/20 px-3 py-2 disabled:opacity-40">Apply Plan</button>
+            <button onClick={doRevertPlan} disabled={!plan || plan.status !== "applied"} className="rounded-md bg-danger/20 px-3 py-2 disabled:opacity-40">Revert</button>
+          </div>
+          {planMsg && <p className="mt-3 text-slate-300">{planMsg}</p>}
+          {plan && (
+            <div className="mt-4 grid gap-3">
+              <p className="text-xs text-slate-500">Plan {plan.id} · status {plan.status} · scan {plan.scan_run_id}</p>
+              {plan.steps.map((s) => (
+                <div key={s.id} className="rounded-lg border border-white/10 bg-panel p-3">
+                  <div className="flex justify-between"><strong>{s.title}</strong><span className="text-xs">{s.status}</span></div>
+                  <p className="mt-1 text-xs text-slate-400">{s.rationale}</p>
+                  <pre className="mt-2 max-h-72 overflow-auto rounded bg-black/60 p-2 text-[11px] leading-relaxed text-slate-200">{s.diff_text}</pre>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "Browser" && (
+        <div className="mt-4">
+          <p className="text-sm text-slate-300">
+            Embedded preview: the desktop build shows your localhost app in a child WebView (native DevTools where the
+            platform WebView supports it). Automated checks drive external Chrome over CDP — cookie flags, headers,
+            XSS reflection, leaked keys, console errors.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <input value={targetUrl} onChange={(e) => setTargetUrl(e.target.value)} className="flex-1 rounded-md bg-black/40 border border-white/10 px-3 py-2 text-sm" />
+            <button onClick={runProbes} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink">Run Browser/HTTP Probes</button>
+          </div>
+          <div className="mt-3 flex gap-2">
+            <button onClick={() => openPreview(targetUrl).catch((e) => setProbeOut(`preview: ${e instanceof Error ? e.message : e}`))} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Open Preview Window</button>
+            <button onClick={() => previewDevtools().catch((e) => setProbeOut(`devtools: ${e instanceof Error ? e.message : e}`))} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Open Native DevTools</button>
+          </div>
+          <div className="mt-3 h-80 rounded-lg border border-dashed border-white/20 bg-black/30 p-4 text-sm text-slate-500">
+            The preview opens as a native Tauri WebView window over <code>{targetUrl}</code> (WKWebView / WebView2 / WebKitGTK per OS).
+            Automated CDP probes below drive external Chrome — they never attach to the embedded WebView.
+          </div>
+          {probeOut && <pre className="mt-3 max-h-80 overflow-auto rounded-md bg-black/60 p-3 text-xs text-emerald-200">{probeOut}</pre>}
+        </div>
+      )}
+
+      {tab === "Packages" && (
+        <div className="mt-4 text-sm text-slate-300">
+          <p>Installed vs latest from npm/PyPI/Go/crates.io registries, with OSV CVE flags.
+          “Upgrade” runs the allowlisted update command in the project dir (streamed to System log), then re-audits.</p>
+          <div className="mt-3 flex gap-2">
+            <button onClick={doAuditPackages} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink">Audit Packages (registries + OSV)</button>
+            <button onClick={doUpgradePackages} className="rounded-md bg-white/10 px-3 py-2">Upgrade with Agent</button>
+          </div>
+          {planMsg && <p className="mt-2">{planMsg}</p>}
+          <div className="mt-3 grid gap-1">
+            {packages.map((p) => (
+              <div key={`${p.ecosystem}:${p.name}`} className="flex items-center gap-3 rounded-md border border-white/10 bg-panel px-3 py-2 text-sm">
+                <span className="w-16 text-xs text-slate-400">{p.ecosystem}</span>
+                <span className="flex-1">{p.name}</span>
+                <span>{p.installed}{p.latest ? ` → ${p.latest}` : ""}</span>
+                {p.outdated && <span className="text-warn">outdated</span>}
+                {p.cves.length > 0 && <span className="text-danger">CVEs: {p.cves.join(", ")}</span>}
+                {!p.outdated && p.cves.length === 0 && <span className="text-emerald-300">ok</span>}
+              </div>
+            ))}
+            {packages.length === 0 && <p className="text-slate-500">No audit yet — click Audit.</p>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AddProjectButton({ onDone }: { onDone: () => void }) {
+  const [path, setPath] = useState("");
+  return (
+    <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); try { await addProject("default", path); onDone(); } catch { /* surfaced in desktop */ } }}>
+      <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\\path\\to\\project" className="rounded-md bg-black/40 border border-white/10 px-2 py-1.5 text-sm" />
+      <button className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Add project folder</button>
+    </form>
+  );
+}
+
+export default function ProjectPage() {
+  return (
+    <Suspense fallback={<p className="text-slate-400">Loading project…</p>}>
+      <ProjectInner />
+    </Suspense>
+  );
+}
