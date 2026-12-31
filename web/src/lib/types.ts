@@ -114,6 +114,13 @@ export interface PackageAudit {
   cves: string[];
 }
 
+export interface AgentAttachment {
+  name: string;
+  kind: "image" | "document" | "video";
+  text_excerpt?: string;
+  data_url?: string;
+}
+
 export interface ContainerInfo {
   id: string;
   name: string;

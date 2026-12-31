@@ -21,7 +21,9 @@ pub fn default_base_url(kind: &str) -> &'static str {
 #[derive(Debug, Clone, Serialize)]
 struct ChatRequest {
     model: String,
-    messages: Vec<ChatMessage>,
+    /// JSON values so callers can send multimodal content parts
+    /// (text + image_url) for vision-capable providers.
+    messages: Vec<serde_json::Value>,
     temperature: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<serde_json::Value>,
@@ -80,6 +82,16 @@ impl AiClient {
     }
 
     pub async fn chat(&self, messages: Vec<ChatMessage>) -> Result<String> {
+        let json_messages: Vec<serde_json::Value> = messages
+            .into_iter()
+            .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
+            .collect();
+        self.chat_json_messages(json_messages).await
+    }
+
+    /// Chat with raw OpenAI-style JSON messages (supports content parts:
+    /// `{"type":"text",...}` and `{"type":"image_url","image_url":{"url":"data:..."}}`).
+    pub async fn chat_json_messages(&self, messages: Vec<serde_json::Value>) -> Result<String> {
         if self.cfg.api_key.is_empty() {
             return Err(MeerkatError::Ai(
                 "no API key configured for provider".into(),

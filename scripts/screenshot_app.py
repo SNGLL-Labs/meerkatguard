@@ -3,6 +3,10 @@
 import ctypes, pathlib, sys, time
 from ctypes import wintypes
 
+try:
+    ctypes.WinDLL("shcore", use_last_error=True).SetProcessDpiAwareness(2)  # per-monitor DPI aware
+except Exception:
+    pass
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 found = []

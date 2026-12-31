@@ -1105,6 +1105,128 @@ pub async fn github_push_fix(
     Ok(GithubPushResult { branch, pr_url })
 }
 
+// --- Right-side Agent panel (Plan / Build modes + attachments) ------------
+
+#[derive(Debug, serde::Deserialize)]
+pub struct AgentChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct AgentAttachment {
+    pub name: String,
+    /// image | document | video
+    pub kind: String,
+    /// Text excerpt for small text documents (already capped by the UI).
+    #[serde(default)]
+    pub text_excerpt: Option<String>,
+    /// data: URL for images (vision-capable providers only), capped by the UI.
+    #[serde(default)]
+    pub data_url: Option<String>,
+}
+
+/// Chat with the configured AI provider from the right-side Agent panel.
+/// Modes: "plan" (read-only: propose an Execution Plan, change nothing) or
+/// "build" (propose concrete file contents; the user still approves any
+/// apply from the Execution Plan tab). Attachments: document excerpts are
+/// wrapped as untrusted data; images are sent as multimodal parts when the
+/// provider supports vision; videos are referenced by metadata only.
+#[tauri::command]
+pub async fn agent_chat(
+    state: State<'_, AppState>,
+    messages: Vec<AgentChatMessage>,
+    mode: String,
+    attachments: Vec<AgentAttachment>,
+) -> Result<String, String> {
+    require_unlocked(&state)?;
+    if messages.is_empty() {
+        return Err("empty conversation".into());
+    }
+    if attachments.len() > 5 {
+        return Err("at most 5 attachments per message".into());
+    }
+    let pool = pool(&state)?;
+    let provider = sqlx::query("SELECT kind,base_url,default_model FROM ai_providers LIMIT 1")
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("No AI provider configured — open Settings, choose OpenRouter/DeepSeek/OpenAI and save your key first.")?;
+    let kind: String = provider.try_get("kind").map_err(|e| e.to_string())?;
+    let key = meerkat_core::security::Vault::new("MeerkatGuard")
+        .read_keychain(&format!("ai:{kind}"))
+        .map_err(|e| e.to_string())?
+        .filter(|k| !k.is_empty())
+        .ok_or("AI provider key not found in the OS keychain — re-save it in Settings.")?;
+    let cfg = meerkat_core::ai::AiProviderConfig {
+        kind: kind.clone(),
+        base_url: provider.try_get("base_url").unwrap_or_default(),
+        default_model: provider.try_get("default_model").unwrap_or_default(),
+        api_key: key,
+    };
+    let client = meerkat_core::ai::AiClient::new(cfg);
+
+    let mode_instruction = if mode == "build" {
+        "Mode BUILD: you may propose concrete changes. When proposing code changes, \
+         present them as an Execution Plan (per-file full new contents) for the user's \
+         approval in the Project tab — never claim a change was applied here."
+    } else {
+        "Mode PLAN (read-only): inspect, explain and propose an Execution Plan. \
+         Do not claim to have modified any file; changes only happen after the user \
+         approves them in the Execution Plan tab."
+    };
+    let transcript = messages
+        .iter()
+        .map(|m| format!("{}: {}", m.role, m.content))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut parts: Vec<serde_json::Value> = vec![serde_json::json!({
+        "type": "text",
+        "text": format!("{transcript}\n\nMode instruction: {mode_instruction}")
+    })];
+    for att in &attachments {
+        match att.kind.as_str() {
+            "image" => {
+                if let Some(url) = &att.data_url {
+                    if url.len() <= 3_000_000 && url.starts_with("data:image/") {
+                        parts.push(serde_json::json!({
+                            "type": "image_url",
+                            "image_url": {"url": url}
+                        }));
+                    }
+                }
+            }
+            "document" => {
+                let excerpt = att
+                    .text_excerpt
+                    .as_deref()
+                    .unwrap_or("(no text excerpt; binary document — refer to it by name)");
+                parts.push(serde_json::json!({
+                    "type": "text",
+                    "text": meerkat_core::ai::AiClient::wrap_untrusted(&att.name, excerpt, 8000)
+                }));
+            }
+            "video" => {
+                parts.push(serde_json::json!({
+                    "type": "text",
+                    "text": format!("[Attached video: {} — video bytes are not sent to the model; ask the user to describe what to inspect, or attach key frames as images.]", att.name)
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    let json_messages = vec![
+        serde_json::json!({"role": "system", "content": meerkat_core::ai::AiClient::system_prompt()}),
+        serde_json::json!({"role": "user", "content": parts}),
+    ];
+    client
+        .chat_json_messages(json_messages)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // --- App self-update (signed Tauri updater) ---------------------------------
 
 #[derive(Serialize)]

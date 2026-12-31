@@ -70,6 +70,7 @@ pub fn run() {
             commands::save_ai_provider,
             commands::github_save_token,
             commands::github_push_fix,
+            commands::agent_chat,
             commands::check_app_update,
         ])
         .run(tauri::generate_context!())

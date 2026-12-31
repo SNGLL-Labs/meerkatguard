@@ -58,10 +58,45 @@ export default function SettingsPage() {
 
   return (
     <div className="max-w-2xl">
-      <h1 className="text-2xl font-bold">AI Providers, GitHub, PIN & App Updates</h1>
+      <div className="flex items-center gap-3">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/logo.png" alt="MeerkatGuard" className="h-14 w-14" />
+        <div>
+          <h1 className="text-2xl font-bold leading-tight">MeerkatGuard — Settings</h1>
+          <p className="text-sm text-slate-400">Todas las configuraciones de la app en un solo lugar.</p>
+        </div>
+      </div>
       {msg && <p className="mt-3 rounded-md bg-white/5 border border-white/10 p-3 text-sm">{msg}</p>}
 
-      <section className="mt-5 rounded-lg border border-white/10 bg-panel p-4">
+      <section className="mt-5 rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
+        <h2 className="font-semibold">Appearance</h2>
+        <p className="mt-1 text-slate-500">
+          Tema: <strong>Claro</strong> (por defecto en MeerkatGuard). El menú lateral se puede colapsar con el botón
+          « de abajo a la izquierda (queda guardado), y el agente se abre/cierra desde el botón flotante inferior derecho.
+        </p>
+      </section>
+
+      <section className="mt-4 rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
+        <h2 className="font-semibold">MCP Server (para agentes externos)</h2>
+        <p className="mt-1 text-slate-500">
+          El binario <code>meerkat-mcp</code> expone tus scans/hallazgos por Model Context Protocol (stdio).
+          Ejemplo de configuración para un cliente MCP:
+        </p>
+        <pre className="mt-2 overflow-auto rounded bg-slate-900 p-3 text-[11px] leading-relaxed text-slate-100">{`{
+  "mcpServers": {
+    "meerkatguard": {
+      "command": "meerkat-mcp",
+      "env": {
+        "MEERKATGUARD_DB": "<app-data>/meerkatguard.db",
+        "MEERKATGUARD_PROJECT": "/ruta/a/tu/proyecto"
+      }
+    }
+  }
+}`}</pre>
+        <p className="mt-2 text-slate-500">Ver detalle completo en <code>docs/MCP.md</code> del repo.</p>
+      </section>
+
+      <section className="mt-5 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
         <h2 className="font-semibold">AI provider (OpenAI-compatible)</h2>
         <p className="mt-1 text-sm text-slate-400">Keys go to the OS keychain only. Used for plan generation; deterministic fixes always available without a key.</p>
         <div className="mt-3 grid gap-2">
@@ -101,9 +136,21 @@ export default function SettingsPage() {
 
       <section className="mt-4 rounded-lg border border-white/10 bg-panel p-4 text-sm">
         <h2 className="font-semibold">MeerkatGuard updates</h2>
-        <p className="mt-1 text-slate-400">Signed Tauri updater checking GitHub Releases (snglllabs/meerkatguard).</p>
+        <p className="mt-1 text-slate-400">Signed Tauri updater checking GitHub Releases (SNGLL-Labs/meerkatguard).</p>
         <button onClick={checkUpdate} className="mt-3 rounded-md bg-white/10 px-3 py-1.5">Check for updates</button>
         {updateMsg && <p className="mt-2 text-slate-300">{updateMsg}</p>}
+      </section>
+
+      <section className="mt-4 flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/logo.png" alt="MeerkatGuard" className="h-12 w-12" />
+        <div>
+          <p className="font-semibold">About MeerkatGuard v0.1.0</p>
+          <p className="text-slate-500">
+            Auditor local de seguridad y escalabilidad — todo corre en tu máquina (SQLite local, Docker/CDP locales).
+            Repo: <code>SNGLL-Labs/meerkatguard</code>.
+          </p>
+        </div>
       </section>
     </div>
   );

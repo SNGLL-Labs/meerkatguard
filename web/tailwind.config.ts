@@ -5,11 +5,12 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        ink: "#0b1220",
-        panel: "#111a2e",
-        accent: "#2dd4bf",
-        danger: "#f87171",
-        warn: "#fbbf24",
+        // Light theme is the default (see globals.css overrides for slate text on light surfaces).
+        ink: "#0f172a",
+        panel: "#ffffff",
+        accent: "#0d9488",
+        danger: "#dc2626",
+        warn: "#d97706",
       },
     },
   },

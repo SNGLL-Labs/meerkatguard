@@ -19,11 +19,13 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 img = Image.open(SRC)
 print(f"source: {SRC} size={img.size} mode={img.mode}")
-# Center-crop to square (source is square; keep this safe anyway).
-w, h = img.size
-side = min(w, h)
-img = img.crop(((w - side) // 2, (h - side) // 2, (w - side) // 2 + side, (h - side) // 2 + side))
 img = img.convert("RGBA")
+# Pad to square with transparency (never crop the artwork).
+w, h = img.size
+side = max(w, h)
+padded = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+padded.paste(img, ((side - w) // 2, (side - h) // 2), img)
+img = padded
 
 for size, name in [(32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png"), (512, "512x512.png")]:
     img.resize((size, size), Image.LANCZOS).save(OUT / name)

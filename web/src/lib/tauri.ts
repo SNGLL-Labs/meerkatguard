@@ -115,5 +115,12 @@ export const githubPushFix = (projectId: string, planId: string, ownerRepo: stri
 export const checkAppUpdate = () =>
   invoke<{ available: boolean; version: string | null }>("check_app_update");
 
+// --- Right-side Agent panel ---------------------------------------------------
+export const agentChat = (
+  messages: { role: string; content: string }[],
+  mode: "plan" | "build",
+  attachments: { name: string; kind: string; text_excerpt?: string; data_url?: string }[],
+) => invoke<string>("agent_chat", { messages, mode, attachments });
+
 export { inTauri };
 export type { Finding };

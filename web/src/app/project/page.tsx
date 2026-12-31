@@ -197,7 +197,7 @@ function ProjectInner() {
                 <div key={s.id} className="rounded-lg border border-white/10 bg-panel p-3">
                   <div className="flex justify-between"><strong>{s.title}</strong><span className="text-xs">{s.status}</span></div>
                   <p className="mt-1 text-xs text-slate-400">{s.rationale}</p>
-                  <pre className="mt-2 max-h-72 overflow-auto rounded bg-black/60 p-2 text-[11px] leading-relaxed text-slate-200">{s.diff_text}</pre>
+                  <pre className="mt-2 max-h-72 overflow-auto rounded bg-black/60 p-2 text-[11px] leading-relaxed text-slate-100">{s.diff_text}</pre>
                 </div>
               ))}
             </div>

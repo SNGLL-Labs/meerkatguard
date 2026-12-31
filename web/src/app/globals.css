@@ -3,4 +3,22 @@
 @tailwind utilities;
 
 html, body { height: 100%; }
-body { background: #0b1220; color: #e2e8f0; font-family: ui-sans-system, system-ui, sans-serif; }
+body { background: #f8fafc; color: #0f172a; font-family: ui-sans-system, system-ui, sans-serif; }
+
+/* Light-theme overrides for utility classes authored against the old dark
+   theme. They live after @tailwind utilities so they win the cascade for
+   equal-specificity utilities without rewriting every component. */
+.text-slate-200 { color: #1e293b; }
+.text-slate-300 { color: #334155; }
+.text-slate-400 { color: #64748b; }
+.text-slate-500 { color: #64748b; }
+.text-ink { color: #04211d; }
+.border-white\/10 { border-color: rgba(15, 23, 42, 0.12); }
+.bg-white\/10 { background-color: rgba(15, 23, 42, 0.06); }
+.hover\:bg-white\/10:hover { background-color: rgba(15, 23, 42, 0.06); }
+.bg-white\/5 { background-color: rgba(15, 23, 42, 0.04); }
+.bg-black\/40 { background-color: #f1f5f9; }
+.bg-black\/30 { background-color: #f1f5f9; }
+/* bg-black/60 stays dark on purpose (log console / diff viewer terminals). */
+input, select, textarea { color: #0f172a; }
+input::placeholder, textarea::placeholder { color: #94a3b8; }
