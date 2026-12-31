@@ -2,12 +2,12 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MeerkatGuard",
   "version": "0.1.0",
-  "identifier": "com.meerkatguard.app",
+  "identifier": "com.meerkatguard.desktop",
   "build": {
     "frontendDist": "../../../web/out",
     "devUrl": "http://localhost:3000",
-    "beforeDevCommand": "npm --prefix ../../../web run dev",
-    "beforeBuildCommand": "npm --prefix ../../../web run build"
+    "beforeDevCommand": "npm --prefix ../../web run dev",
+    "beforeBuildCommand": "npm --prefix ../../web run build"
   },
   "app": {
     "windows": [
