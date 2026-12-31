@@ -22,11 +22,14 @@ jobs:
       matrix:
         include:
           - platform: macos-latest
-            args: --target universal-apple-darwin
+            args: --target aarch64-apple-darwin
+            rust_target: aarch64-apple-darwin
           - platform: ubuntu-22.04
             args: ""
+            rust_target: x86_64-unknown-linux-gnu
           - platform: windows-latest
             args: ""
+            rust_target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +44,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Install Linux Tauri dependencies
         if: matrix.platform == 'ubuntu-22.04'
