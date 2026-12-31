@@ -51,7 +51,8 @@ pub async fn pin_status(state: State<'_, AppState>) -> Result<PinStatus, String>
         .await
         .map_err(|e| e.to_string())?;
     let configured = row.is_some();
-    let unlocked = state.pin_lock.lock().unwrap().is_unlocked() || !configured;
+    // First run (no PIN configured) must land on the PIN setup screen, not inside the app.
+    let unlocked = state.pin_lock.lock().unwrap().is_unlocked();
     Ok(PinStatus {
         configured,
         unlocked,
