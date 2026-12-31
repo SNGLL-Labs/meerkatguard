@@ -187,6 +187,39 @@ pub fn parse_packages(root: &Path) -> Vec<PackageAudit> {
     out
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GitStatusInfo {
+    pub branch: Option<String>,
+    pub dirty_count: usize,
+    pub ahead: usize,
+    pub behind: usize,
+    pub has_upstream: bool,
+}
+
+/// Parse `git status --porcelain=v2 --branch` output (pure, unit-tested).
+pub fn parse_git_status_porcelain(text: &str) -> GitStatusInfo {
+    let mut info = GitStatusInfo::default();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            info.branch = Some(rest.trim().to_string());
+        } else if line.starts_with("# branch.upstream ") {
+            info.has_upstream = true;
+        } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            // "+<ahead> -<behind>"
+            for tok in rest.split_whitespace() {
+                if let Some(n) = tok.strip_prefix('+') {
+                    info.ahead = n.parse().unwrap_or(0);
+                } else if let Some(n) = tok.strip_prefix('-') {
+                    info.behind = n.parse().unwrap_or(0);
+                }
+            }
+        } else if !line.starts_with('#') && !line.trim().is_empty() {
+            info.dirty_count += 1;
+        }
+    }
+    info
+}
+
 /// Numeric dotted-version comparison: true if `a` is strictly older than `b`.
 pub fn version_older(a: &str, b: &str) -> bool {
     let parse = |s: &str| -> Vec<u64> {
@@ -358,6 +391,19 @@ mod tests {
             pkgs[0].latest.is_some(),
             "npm latest lookup failed: {pkgs:?}"
         );
+    }
+
+    #[test]
+    fn parses_git_status_porcelain() {
+        let text = "# branch.oid abc123\n# branch.head feat/ui\n# branch.upstream origin/feat/ui\n# branch.ab +2 -1\n1 .M N... 100644 100644 100644 abc def file.txt\n? new.rs\n";
+        let info = parse_git_status_porcelain(text);
+        assert_eq!(info.branch.as_deref(), Some("feat/ui"));
+        assert_eq!(info.dirty_count, 2);
+        assert_eq!((info.ahead, info.behind), (2, 1));
+        assert!(info.has_upstream);
+        let clean = parse_git_status_porcelain("# branch.head main\n");
+        assert_eq!(clean.dirty_count, 0);
+        assert!(!clean.has_upstream);
     }
 
     #[test]

@@ -107,8 +107,42 @@ export const openPreview = (url: string) => invoke("open_preview", { url });
 export const previewDevtools = () => invoke("preview_devtools");
 
 // --- Settings: AI / GitHub / updater ----------------------------------------
-export const saveAiProvider = (kind: string, baseUrl: string, model: string, apiKey: string) =>
-  invoke("save_ai_provider", { kind, baseUrl, model, apiKey });
+export interface AiProvider {
+  id: string;
+  kind: string;
+  label: string;
+  base_url: string;
+  default_model: string;
+  enabled: boolean;
+  is_active: boolean;
+  has_key: boolean;
+}
+export const listAiProviders = () => invoke<AiProvider[]>("list_ai_providers");
+export const saveAiProvider = (v: { id?: string; label: string; kind: string; baseUrl: string; model: string; apiKey?: string }) =>
+  invoke<string>("save_ai_provider", v);
+export const deleteAiProvider = (id: string) => invoke("delete_ai_provider", { id });
+export const setActiveAiProvider = (id: string) => invoke("set_active_ai_provider", { id });
+export const setAiProviderEnabled = (id: string, enabled: boolean) =>
+  invoke("set_ai_provider_enabled", { id, enabled });
+export const disablePin = (currentPin: string) =>
+  invoke("disable_pin", { currentPin });
+export const gitStatus = (projectId: string) =>
+  invoke<{ is_repo: boolean; branch: string | null; dirty_count: number; ahead: number; behind: number; has_upstream: boolean; remote_url: string | null }>("git_status", { projectId });
+export const gitCommit = (projectId: string, message: string) =>
+  invoke<string>("git_commit", { projectId, message });
+export const gitPush = (projectId: string) => invoke<string>("git_push", { projectId });
+export const gitPull = (projectId: string) => invoke<string>("git_pull", { projectId });
+export const gitSync = (projectId: string) => invoke<string>("git_sync", { projectId });
+export const deleteWorkspace = (workspaceId: string) =>
+  invoke("delete_workspace", { workspaceId });
+export async function openExternal(url: string) {
+  if (inTauri()) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } else {
+    window.open(url, "_blank");
+  }
+}
 export const githubSaveToken = (token: string) => invoke("github_save_token", { token });
 export const githubPushFix = (projectId: string, planId: string, ownerRepo: string, baseBranch: string) =>
   invoke<{ branch: string; pr_url: string }>("github_push_fix", { projectId, planId, ownerRepo, baseBranch });

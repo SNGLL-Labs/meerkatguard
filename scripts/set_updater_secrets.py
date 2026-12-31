@@ -8,11 +8,14 @@ the key material itself is never printed, committed, or logged.
 
 Usage:
   set MEERKATGUARD_UPDATER_PASSWORD=...   (cmd) / $env:... (powershell)
-  python scripts/set_updater_secrets.py [owner/repo]
+  python scripts/set_updater_secrets.py owner/repo
+  (or set GH_REPO=owner/repo — no personal default is shipped)
 """
 import os, pathlib, subprocess, sys
 
-REPO = sys.argv[1] if len(sys.argv) > 1 else "snglllabs/meerkatguard"
+REPO = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("GH_REPO", "")
+if not REPO or "/" not in REPO:
+    sys.exit("usage: python scripts/set_updater_secrets.py owner/repo  (or set GH_REPO=owner/repo)")
 key_path = pathlib.Path(
     os.environ.get("MEERKATGUARD_UPDATER_KEY")
     or (pathlib.Path.home() / ".meerkatguard-updater" / "meerkatguard.key")

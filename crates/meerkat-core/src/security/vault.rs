@@ -31,6 +31,16 @@ impl Vault {
             .map_err(|e| MeerkatError::Db(e.to_string()))
     }
 
+    pub fn delete_keychain(&self, account: &str) -> Result<()> {
+        let entry = keyring::Entry::new(&self.service, account)
+            .map_err(|e| MeerkatError::Db(e.to_string()))?;
+        match entry.delete_credential() {
+            Ok(()) => Ok(()),
+            Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(MeerkatError::Db(e.to_string())),
+        }
+    }
+
     pub fn read_keychain(&self, account: &str) -> Result<Option<String>> {
         let entry = keyring::Entry::new(&self.service, account)
             .map_err(|e| MeerkatError::Db(e.to_string()))?;

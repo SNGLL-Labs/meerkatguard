@@ -13,6 +13,7 @@ pub fn run() {
         .manage(AppState {
             pool: Mutex::new(None),
             pin_lock: Mutex::new(meerkat_core::security::PinLock::new(15 * 60)),
+            pin_configured: Mutex::new(false),
             skills_dir: Mutex::new(None),
             user_skills_dir: Mutex::new(None),
             data_dir: Mutex::new(None),
@@ -27,7 +28,19 @@ pub fn run() {
             let db_path = data_dir.join("meerkatguard.db");
             let pool = tauri::async_runtime::block_on(meerkat_core::db::connect(&db_path))
                 .expect("failed to open MeerkatGuard database");
-            *state.pool.lock().unwrap() = Some(pool);
+            *state.pool.lock().unwrap() = Some(pool.clone());
+            // Voluntary PIN: configured only when a pin_config row exists.
+            let pin_configured = tauri::async_runtime::block_on(async {
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pin_config WHERE id=1")
+                    .fetch_one(&pool)
+                    .await
+                    .map(|n| n > 0)
+                    .unwrap_or(false)
+            });
+            *state.pin_configured.lock().unwrap() = pin_configured;
+            if !pin_configured {
+                state.pin_lock.lock().unwrap().unlock();
+            }
             *state.data_dir.lock().unwrap() = Some(data_dir.clone());
             let user_skills = data_dir.join("skills");
             let _ = std::fs::create_dir_all(&user_skills);
@@ -52,6 +65,7 @@ pub fn run() {
             commands::pin_setup,
             commands::pin_unlock,
             commands::pin_lock,
+            commands::disable_pin,
             commands::list_workspaces,
             commands::create_workspace,
             commands::list_projects,
@@ -74,6 +88,10 @@ pub fn run() {
             commands::open_preview,
             commands::preview_devtools,
             commands::save_ai_provider,
+            commands::list_ai_providers,
+            commands::delete_ai_provider,
+            commands::set_active_ai_provider,
+            commands::set_ai_provider_enabled,
             commands::github_save_token,
             commands::github_push_fix,
             commands::agent_chat,
@@ -90,6 +108,12 @@ pub fn run() {
             commands::github_import_repo,
             commands::run_browser_flow,
             commands::seed_test_container,
+            commands::git_status,
+            commands::git_commit,
+            commands::git_push,
+            commands::git_pull,
+            commands::git_sync,
+            commands::delete_workspace,
             commands::check_app_update,
         ])
         .run(tauri::generate_context!())

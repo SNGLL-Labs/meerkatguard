@@ -7,8 +7,9 @@ export default function Home() {
   const router = useRouter();
   useEffect(() => {
     pinStatus()
-      .then((s) => router.replace(s.unlocked ? "/project" : "/lock"))
-      .catch(() => router.replace("/lock"));
+      // PIN is voluntary: unconfigured goes straight to the app; configured+locked goes to /lock.
+      .then((s) => router.replace(s.configured && !s.unlocked ? "/lock" : "/project"))
+      .catch(() => router.replace("/project"));
   }, [router]);
   return <p className="text-slate-400">Loading MeerkatGuard…</p>;
 }

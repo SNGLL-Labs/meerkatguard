@@ -7,6 +7,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct AppState {
     pub pool: Mutex<Option<sqlx::SqlitePool>>,
     pub pin_lock: Mutex<meerkat_core::security::PinLock>,
+    /// False when no PIN is configured (voluntary PIN, iteration 2 E1):
+    /// commands are allowed and the shell is not gated.
+    pub pin_configured: Mutex<bool>,
     pub skills_dir: Mutex<Option<PathBuf>>,
     pub user_skills_dir: Mutex<Option<PathBuf>>,
     pub data_dir: Mutex<Option<PathBuf>>,
@@ -22,12 +25,19 @@ fn pool(state: &AppState) -> Result<sqlx::SqlitePool, String> {
 }
 
 fn require_unlocked(state: &AppState) -> Result<(), String> {
+    if !*state.pin_configured.lock().unwrap() {
+        return Ok(()); // PIN is voluntary: no PIN configured → unlocked by definition.
+    }
     state
         .pin_lock
         .lock()
         .unwrap()
         .require_unlocked()
         .map_err(|e| e.to_string())
+}
+
+fn pin_is_configured(state: &AppState) -> bool {
+    *state.pin_configured.lock().unwrap()
 }
 
 fn skills_dir(state: &AppState) -> Result<PathBuf, String> {
@@ -93,8 +103,9 @@ pub async fn pin_status(state: State<'_, AppState>) -> Result<PinStatus, String>
         .await
         .map_err(|e| e.to_string())?;
     let configured = row.is_some();
-    // First run (no PIN configured) must land on the PIN setup screen, not inside the app.
-    let unlocked = state.pin_lock.lock().unwrap().is_unlocked();
+    *state.pin_configured.lock().unwrap() = configured;
+    // Voluntary PIN: unconfigured means unlocked by definition.
+    let unlocked = !configured || state.pin_lock.lock().unwrap().is_unlocked();
     Ok(PinStatus {
         configured,
         unlocked,
@@ -124,6 +135,7 @@ pub async fn pin_setup(state: State<'_, AppState>, pin: String) -> Result<(), St
     sqlx::query("INSERT INTO pin_config(id,argon2_phc,salt,wrapped_dek,failed_attempts,created_at) VALUES(1,?,?,?,0,?) ON CONFLICT(id) DO UPDATE SET argon2_phc=excluded.argon2_phc, salt=excluded.salt, wrapped_dek=excluded.wrapped_dek")
         .bind(&phc).bind(hex::encode(salt_bytes)).bind(stored).bind(chrono::Utc::now().to_rfc3339())
         .execute(&pool).await.map_err(|e| e.to_string())?;
+    *state.pin_configured.lock().unwrap() = true;
     state.pin_lock.lock().unwrap().unlock();
     Ok(())
 }
@@ -147,6 +159,29 @@ pub async fn pin_unlock(state: State<'_, AppState>, pin: String) -> Result<(), S
 #[tauri::command]
 pub fn pin_lock(state: State<'_, AppState>) {
     state.pin_lock.lock().unwrap().lock();
+}
+
+/// Remove the PIN entirely (voluntary PIN, iteration 2 E3). Requires the
+/// current PIN; deletes the verifier + wrapped key. Session stays unlocked.
+#[tauri::command]
+pub async fn disable_pin(state: State<'_, AppState>, current_pin: String) -> Result<(), String> {
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT argon2_phc FROM pin_config WHERE id=1")
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("PIN is not configured")?;
+    let phc: String = row.try_get("argon2_phc").map_err(|e| e.to_string())?;
+    if !meerkat_core::security::pin::verify_pin(&current_pin, &phc) {
+        return Err("current PIN is incorrect".into());
+    }
+    sqlx::query("DELETE FROM pin_config WHERE id=1")
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    *state.pin_configured.lock().unwrap() = false;
+    state.pin_lock.lock().unwrap().unlock();
+    Ok(())
 }
 
 // --- Workspaces / projects -------------------------------------------------
@@ -711,16 +746,9 @@ pub async fn generate_plan(
 
     // Try the configured AI provider first; fall back to deterministic fixes.
     let mut steps: Vec<meerkat_core::repair::PlanStep> = Vec::new();
-    let provider = sqlx::query("SELECT kind,base_url,default_model FROM ai_providers LIMIT 1")
-        .fetch_optional(&pool)
-        .await
-        .ok()
-        .flatten();
-    if let Some(p) = provider {
-        let kind: String = p.try_get("kind").unwrap_or_default();
-        let vault = meerkat_core::security::Vault::new("MeerkatGuard");
-        if let Ok(Some(key)) = vault.read_keychain(&format!("ai:{kind}")) {
-            if !key.is_empty() {
+    if let Ok((p, key)) = active_provider(&pool).await {
+        {
+            {
                 let mut ctx = String::new();
                 let mut seen = std::collections::HashSet::new();
                 for f in &findings {
@@ -746,10 +774,10 @@ pub async fn generate_plan(
                     .collect::<Vec<_>>()
                     .join("\n");
                 let cfg = meerkat_core::ai::AiProviderConfig {
-                    kind: kind.clone(),
-                    base_url: p.try_get("base_url").unwrap_or_default(),
-                    default_model: p.try_get("default_model").unwrap_or_default(),
-                    api_key: key,
+                    kind: p.kind.clone(),
+                    base_url: p.base_url.clone(),
+                    default_model: p.default_model.clone(),
+                    api_key: key.clone(),
                 };
                 let client = meerkat_core::ai::AiClient::new(cfg);
                 if let Ok(mut ai_steps) = client.propose_plan(&summary, &ctx).await {
@@ -1067,25 +1095,244 @@ pub async fn preview_devtools(app: AppHandle, state: State<'_, AppState>) -> Res
 
 // --- AI providers + GitHub --------------------------------------------------
 
+#[derive(Serialize)]
+pub struct AiProviderDto {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub base_url: String,
+    pub default_model: String,
+    pub enabled: bool,
+    pub is_active: bool,
+    pub has_key: bool,
+}
+
+struct ProviderRow {
+    id: String,
+    kind: String,
+    label: String,
+    base_url: String,
+    default_model: String,
+    enabled: bool,
+    is_active: bool,
+}
+
+fn provider_row(r: &sqlx::sqlite::SqliteRow) -> ProviderRow {
+    ProviderRow {
+        id: r.try_get("id").unwrap_or_default(),
+        kind: r.try_get("kind").unwrap_or_default(),
+        label: r.try_get("label").unwrap_or_default(),
+        base_url: r.try_get("base_url").unwrap_or_default(),
+        default_model: r.try_get("default_model").unwrap_or_default(),
+        enabled: r.try_get::<i64, _>("enabled").unwrap_or(1) != 0,
+        is_active: r.try_get::<i64, _>("is_active").unwrap_or(0) != 0,
+    }
+}
+
+fn provider_key(id: &str, kind: &str) -> Option<String> {
+    let vault = meerkat_core::security::Vault::new("MeerkatGuard");
+    vault
+        .read_keychain(&format!("ai:{id}"))
+        .ok()
+        .flatten()
+        .filter(|k| !k.is_empty())
+        .or_else(|| {
+            vault
+                .read_keychain(&format!("ai:{kind}"))
+                .ok()
+                .flatten()
+                .filter(|k| !k.is_empty())
+        })
+}
+
+/// Resolve the active provider (is_active, then any enabled) + its key.
+async fn active_provider(pool: &sqlx::SqlitePool) -> Result<(ProviderRow, String), String> {
+    let row = sqlx::query(
+        "SELECT id,kind,label,base_url,default_model,enabled,is_active FROM ai_providers WHERE is_active=1 AND enabled=1 ORDER BY label LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let row = match row {
+        Some(r) => r,
+        None => sqlx::query(
+            "SELECT id,kind,label,base_url,default_model,enabled,is_active FROM ai_providers WHERE enabled=1 ORDER BY label LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("No AI provider configured — open Settings, add a provider (OpenRouter/DeepSeek/OpenAI) and save its key.")?,
+    };
+    let p = provider_row(&row);
+    let key = provider_key(&p.id, &p.kind).ok_or(
+        "AI provider key not found in the OS keychain — re-save it in Settings (enable a PIN or fix the keychain if storage keeps failing).",
+    )?;
+    Ok((p, key))
+}
+
+#[tauri::command]
+pub async fn list_ai_providers(state: State<'_, AppState>) -> Result<Vec<AiProviderDto>, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let rows = sqlx::query(
+        "SELECT id,kind,label,base_url,default_model,enabled,is_active FROM ai_providers ORDER BY label, kind",
+    )
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let p = provider_row(r);
+            AiProviderDto {
+                has_key: provider_key(&p.id, &p.kind).is_some(),
+                id: p.id,
+                kind: p.kind,
+                label: p.label,
+                base_url: p.base_url,
+                default_model: p.default_model,
+                enabled: p.enabled,
+                is_active: p.is_active,
+            }
+        })
+        .collect())
+}
+
+/// Create or update a provider instance. Empty/None `api_key` keeps the
+/// previously stored key (edit-without-retyping flow).
 #[tauri::command]
 pub async fn save_ai_provider(
     state: State<'_, AppState>,
+    id: Option<String>,
+    label: String,
     kind: String,
     base_url: String,
     model: String,
-    api_key: String,
+    api_key: Option<String>,
+) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let pid = id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let label = if label.trim().is_empty() {
+        kind.clone()
+    } else {
+        label.trim().to_string()
+    };
+    let base_url = if base_url.trim().is_empty() {
+        meerkat_core::ai::default_base_url(&kind).to_string()
+    } else {
+        base_url.trim().to_string()
+    };
+    if let Some(key) = api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+        let vault = meerkat_core::security::Vault::new("MeerkatGuard");
+        vault.store_keychain(&format!("ai:{pid}"), key.trim()).map_err(|e| {
+            format!(
+                "keychain storage failed ({e}); provider key was NOT saved.{}",
+                if pin_is_configured(&state) { "" } else { " Enable a PIN in Settings or fix the OS keychain — keys are never stored in plaintext." }
+            )
+        })?;
+    }
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_providers WHERE id=?")
+        .bind(&pid)
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if exists > 0 {
+        sqlx::query("UPDATE ai_providers SET label=?,kind=?,base_url=?,default_model=? WHERE id=?")
+            .bind(&label)
+            .bind(&kind)
+            .bind(&base_url)
+            .bind(&model)
+            .bind(&pid)
+            .execute(&pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        let active_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM ai_providers WHERE is_active=1")
+                .fetch_one(&pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        sqlx::query("INSERT INTO ai_providers(id,kind,label,base_url,default_model,is_active,enabled) VALUES(?,?,?,?,?,?,1)")
+            .bind(&pid).bind(&kind).bind(&label).bind(&base_url).bind(&model)
+            .bind(if active_count == 0 { 1 } else { 0 })
+            .execute(&pool).await.map_err(|e| e.to_string())?;
+    }
+    Ok(pid)
+}
+
+#[tauri::command]
+pub async fn delete_ai_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT kind,is_active FROM ai_providers WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("provider {id} not found"))?;
+    let kind: String = row.try_get("kind").unwrap_or_default();
+    let was_active = row.try_get::<i64, _>("is_active").unwrap_or(0) != 0;
+    sqlx::query("DELETE FROM ai_providers WHERE id=?")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let vault = meerkat_core::security::Vault::new("MeerkatGuard");
+    let _ = vault.delete_keychain(&format!("ai:{id}"));
+    let _ = vault.delete_keychain(&format!("ai:{kind}"));
+    if was_active {
+        // Promote the first remaining enabled provider.
+        let _ = sqlx::query("UPDATE ai_providers SET is_active=1 WHERE id=(SELECT id FROM ai_providers WHERE enabled=1 ORDER BY label LIMIT 1)")
+            .execute(&pool).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_active_ai_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    sqlx::query("UPDATE ai_providers SET is_active=0")
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let done = sqlx::query("UPDATE ai_providers SET is_active=1, enabled=1 WHERE id=?")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if done.rows_affected() == 0 {
+        return Err(format!("provider {id} not found"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_ai_provider_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
 ) -> Result<(), String> {
     require_unlocked(&state)?;
-    let vault = meerkat_core::security::Vault::new("MeerkatGuard");
-    vault
-        .store_keychain(&format!("ai:{kind}"), &api_key)
-        .map_err(|e| format!("keychain storage failed ({e}); provider key was NOT saved"))?;
     let pool = pool(&state)?;
-    sqlx::query(
-        "INSERT INTO ai_providers(id,kind,base_url,default_model) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET base_url=excluded.base_url, default_model=excluded.default_model",
-    )
-    .bind(&kind).bind(&kind).bind(&base_url).bind(&model)
-    .execute(&pool).await.map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE ai_providers SET enabled=? WHERE id=?")
+        .bind(enabled as i64)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !enabled {
+        // If we disabled the active one, promote another enabled provider.
+        let _ = sqlx::query("UPDATE ai_providers SET is_active=1 WHERE id=(SELECT id FROM ai_providers WHERE enabled=1 ORDER BY label LIMIT 1) AND NOT EXISTS (SELECT 1 FROM ai_providers WHERE is_active=1 AND enabled=1)")
+            .execute(&pool).await;
+        let _ = sqlx::query("UPDATE ai_providers SET is_active=0 WHERE id=? AND enabled=0")
+            .bind(&id)
+            .execute(&pool)
+            .await;
+    }
     Ok(())
 }
 
@@ -1203,21 +1450,11 @@ pub async fn agent_chat(
         return Err("at most 5 attachments per message".into());
     }
     let pool = pool(&state)?;
-    let provider = sqlx::query("SELECT kind,base_url,default_model FROM ai_providers LIMIT 1")
-        .fetch_optional(&pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("No AI provider configured — open Settings, choose OpenRouter/DeepSeek/OpenAI and save your key first.")?;
-    let kind: String = provider.try_get("kind").map_err(|e| e.to_string())?;
-    let key = meerkat_core::security::Vault::new("MeerkatGuard")
-        .read_keychain(&format!("ai:{kind}"))
-        .map_err(|e| e.to_string())?
-        .filter(|k| !k.is_empty())
-        .ok_or("AI provider key not found in the OS keychain — re-save it in Settings.")?;
+    let (provider, key) = active_provider(&pool).await?;
     let cfg = meerkat_core::ai::AiProviderConfig {
-        kind: kind.clone(),
-        base_url: provider.try_get("base_url").unwrap_or_default(),
-        default_model: provider.try_get("default_model").unwrap_or_default(),
+        kind: provider.kind.clone(),
+        base_url: provider.base_url.clone(),
+        default_model: provider.default_model.clone(),
         api_key: key,
     };
     let client = meerkat_core::ai::AiClient::new(cfg);
@@ -1243,11 +1480,10 @@ pub async fn agent_chat(
     })];
     // Per-project context from local SQLite (latest scan findings + stack).
     if let Some(pid) = &project_id {
-        if let Ok(Some(proj)) =
-            sqlx::query("SELECT name,stack_json FROM projects WHERE id=?")
-                .bind(pid)
-                .fetch_optional(&pool)
-                .await
+        if let Ok(Some(proj)) = sqlx::query("SELECT name,stack_json FROM projects WHERE id=?")
+            .bind(pid)
+            .fetch_optional(&pool)
+            .await
         {
             let stack: String = proj.try_get("stack_json").unwrap_or_default();
             let fail_rows = sqlx::query(
@@ -1727,6 +1963,219 @@ pub async fn seed_test_container(
     .await
     .map_err(|e| e.to_string())?;
     Ok(out.chars().take(500).collect())
+}
+
+// --- Local git sync (status / commit / push / pull) -----------------------------
+
+fn github_token() -> Option<String> {
+    meerkat_core::security::Vault::new("MeerkatGuard")
+        .read_keychain("github")
+        .ok()
+        .flatten()
+        .filter(|t| !t.is_empty())
+}
+
+fn scrub(text: &str, token: Option<&str>) -> String {
+    let mut out = meerkat_core::security::redact_secrets(text);
+    if let Some(t) = token {
+        out = out.replace(t, "***");
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        out = out.replace(&STANDARD.encode(format!("x-access-token:{t}")), "***");
+    }
+    out
+}
+
+async fn run_git(
+    _state: &AppState,
+    root: &Path,
+    args: &[&str],
+    use_token: bool,
+) -> Result<String, String> {
+    // Allowlist gate: subcommand must be an approved git verb.
+    let sub = args.first().copied().unwrap_or("");
+    meerkat_core::security::allowlisted_command("git", &[sub]).map_err(|e| e.to_string())?;
+    let token = if use_token { github_token() } else { None };
+    let mut full_args: Vec<String> = Vec::new();
+    if let Some(tok) = &token {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        full_args.push("-c".into());
+        full_args.push(format!(
+            "http.https://github.com/.extraheader=AUTHORIZATION: basic {}",
+            STANDARD.encode(format!("x-access-token:{tok}"))
+        ));
+    }
+    full_args.extend(args.iter().map(|s| s.to_string()));
+    let out = tokio::process::Command::new("git")
+        .args(&full_args)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .await
+        .map_err(|e| format!("failed to run git: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success() {
+        let detail = scrub(&format!("{stdout} {stderr}"), token.as_deref());
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            detail.chars().take(600).collect::<String>()
+        ));
+    }
+    Ok(scrub(&stdout, token.as_deref()))
+}
+
+#[derive(Serialize)]
+pub struct GitSyncStatus {
+    pub is_repo: bool,
+    pub branch: Option<String>,
+    pub dirty_count: usize,
+    pub ahead: usize,
+    pub behind: usize,
+    pub has_upstream: bool,
+    pub remote_url: Option<String>,
+}
+
+#[tauri::command]
+pub async fn git_status(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<GitSyncStatus, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    if !root.join(".git").exists() {
+        return Ok(GitSyncStatus {
+            is_repo: false,
+            branch: None,
+            dirty_count: 0,
+            ahead: 0,
+            behind: 0,
+            has_upstream: false,
+            remote_url: None,
+        });
+    }
+    let text = run_git(
+        &state,
+        &root,
+        &["status", "--porcelain=v2", "--branch"],
+        false,
+    )
+    .await?;
+    let info = meerkat_core::projects::parse_git_status_porcelain(&text);
+    let remote_url = run_git(&state, &root, &["remote", "get-url", "origin"], false)
+        .await
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Ok(GitSyncStatus {
+        is_repo: true,
+        branch: info.branch,
+        dirty_count: info.dirty_count,
+        ahead: info.ahead,
+        behind: info.behind,
+        has_upstream: info.has_upstream,
+        remote_url,
+    })
+}
+
+#[tauri::command]
+pub async fn git_commit(
+    state: State<'_, AppState>,
+    project_id: String,
+    message: String,
+) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let message = message.trim().to_string();
+    if message.is_empty() || message.len() > 300 {
+        return Err("commit message must be 1-300 characters".into());
+    }
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    run_git(&state, &root, &["add", "-A"], false).await?;
+    let out = run_git(&state, &root, &["commit", "-m", &message], false).await?;
+    meerkat_core::db::record_history(
+        &pool,
+        Some(&project_id),
+        "github",
+        &format!("committed: {message}"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(out.trim().lines().last().unwrap_or("").to_string())
+}
+
+async fn git_push_inner(state: &AppState, root: &Path) -> Result<String, String> {
+    let text = run_git(
+        state,
+        root,
+        &["status", "--porcelain=v2", "--branch"],
+        false,
+    )
+    .await?;
+    let info = meerkat_core::projects::parse_git_status_porcelain(&text);
+    if info.has_upstream {
+        run_git(state, root, &["push"], true).await
+    } else {
+        let branch = info.branch.clone().unwrap_or_else(|| "main".to_string());
+        run_git(state, root, &["push", "-u", "origin", &branch], true).await
+    }
+}
+
+#[tauri::command]
+pub async fn git_push(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    let out = git_push_inner(&state, &root).await?;
+    meerkat_core::db::record_history(&pool, Some(&project_id), "github", "pushed current branch")
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(out.trim().lines().last().unwrap_or("pushed").to_string())
+}
+
+#[tauri::command]
+pub async fn git_pull(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    let out = run_git(&state, &root, &["pull", "--ff-only"], true).await?;
+    meerkat_core::db::record_history(&pool, Some(&project_id), "github", "pulled (ff-only)")
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(out.trim().lines().last().unwrap_or("pulled").to_string())
+}
+
+#[tauri::command]
+pub async fn git_sync(state: State<'_, AppState>, project_id: String) -> Result<String, String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    let root = project_root(&pool, &project_id).await?;
+    let pulled = run_git(&state, &root, &["pull", "--ff-only"], true).await?;
+    let pushed = git_push_inner(&state, &root).await?;
+    meerkat_core::db::record_history(&pool, Some(&project_id), "github", "synced (pull + push)")
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "{} | {}",
+        pulled.trim().lines().last().unwrap_or("pulled"),
+        pushed.trim().lines().last().unwrap_or("pushed")
+    ))
+}
+
+#[tauri::command]
+pub async fn delete_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
+    let pool = pool(&state)?;
+    sqlx::query("DELETE FROM workspaces WHERE id=?")
+        .bind(&workspace_id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 // --- History (audit trail) ---------------------------------------------------

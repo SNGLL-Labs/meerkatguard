@@ -2,7 +2,8 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  addProject, applyPlan, auditPackages, createCustomSkill, createWorkspace, generatePlan, getLatestPlan, getSkill,
+  addProject, applyPlan, auditPackages, createCustomSkill, createWorkspace, deleteWorkspace, generatePlan, getLatestPlan, getSkill,
+  gitCommit, gitPull, gitPush, gitStatus, gitSync,
   listContainers, listProjects, listSkills, listWorkspaces, openPreview, previewDevtools, revertPlan, runBrowserFlow,
   runHttpProbes, runScan, saveSkillBody, seedTestContainer, startTestContainer, stopTestContainer, upgradePackages,
 } from "@/lib/tauri";
@@ -55,6 +56,10 @@ function ProjectInner() {
   const [editFail, setEditFail] = useState("");
   const [seedTable, setSeedTable] = useState("users");
   const [seedRows, setSeedRows] = useState(1000);
+  const [gitInfo, setGitInfo] = useState<{ is_repo: boolean; branch: string | null; dirty_count: number; ahead: number; behind: number; has_upstream: boolean; remote_url: string | null } | null>(null);
+  const [commitMsg, setCommitMsg] = useState("");
+  const [gitMsg, setGitMsg] = useState("");
+  const [gitBusy, setGitBusy] = useState(false);
 
   useEffect(() => {
     listProjects().then(setProjects).catch(() => {});
@@ -71,6 +76,35 @@ function ProjectInner() {
       setWsMsg(`Workspace created.`);
       setNewWsName("");
     } catch (e) { setWsMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  function currentProjectId() {
+    return projectId || projects[0]?.id || "";
+  }
+
+  async function refreshGitStatus() {
+    const pid = currentProjectId();
+    if (!pid) return;
+    try { setGitInfo(await gitStatus(pid)); }
+    catch (e) { setGitMsg(e instanceof Error ? e.message : String(e)); }
+  }
+
+  async function doGitAction(action: "commit" | "push" | "pull" | "sync") {
+    const pid = currentProjectId();
+    if (!pid) { setGitMsg("Add/open a project first."); return; }
+    if (action === "commit" && !commitMsg.trim()) { setGitMsg("Write a commit message first."); return; }
+    setGitBusy(true); setGitMsg("Running git…");
+    try {
+      const out = action === "commit" ? await gitCommit(pid, commitMsg.trim())
+        : action === "push" ? await gitPush(pid)
+        : action === "pull" ? await gitPull(pid)
+        : await gitSync(pid);
+      setGitMsg(out || "Done.");
+      if (action === "commit") setCommitMsg("");
+      await refreshGitStatus();
+    } catch (e) {
+      setGitMsg(e instanceof Error ? e.message : String(e));
+    } finally { setGitBusy(false); }
   }
 
   async function doCreateSkill() {
@@ -107,8 +141,14 @@ function ProjectInner() {
 
   useEffect(() => {
     if (tab === "Docker") refreshContainers();
+    if (tab === "Overview") refreshGitStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+  }, [tab, projectId]);
+
+  useEffect(() => {
+    if (projects.length > 0 && tab === "Overview") refreshGitStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects]);
 
   async function refreshContainers() {
     try { setContainers(await listContainers()); }
@@ -216,23 +256,44 @@ function ProjectInner() {
       <h1 className="text-2xl font-bold">Project</h1>
       <p className="text-sm text-slate-400">Workspaces & local projects · Rescan loop until every pillar is green.</p>
 
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <label className="text-sm text-slate-500">Workspace:
-          <select value={selectedWs} onChange={(e) => setSelectedWs(e.target.value)} className="ml-2 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
-            <option value="">(default — created on first add)</option>
-            {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-          </select>
-        </label>
-        <input value={newWsName} onChange={(e) => setNewWsName(e.target.value)} placeholder="New workspace name" className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm" />
-        <button onClick={doCreateWorkspace} className="rounded-md bg-white/10 px-3 py-1.5 text-sm border border-slate-200">Create workspace</button>
-        {wsMsg && <span className="text-xs text-slate-500">{wsMsg}</span>}
-      </div>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {projects.map((p) => (
-          <a key={p.id} href={`/project?id=${p.id}`} className="rounded-md bg-white/10 px-3 py-1.5 text-sm">{p.name}</a>
-        ))}
-        <AddProjectButton workspaceId={selectedWs || "default"} onDone={() => listProjects().then(setProjects).catch(() => {})} />
-      </div>
+      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h2 className="font-bold">Workspaces &amp; Projects</h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Create a workspace, select it, then add local project folders to it. Projects below belong to the selected workspace.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <label className="text-sm text-slate-600">Workspace:
+            <select value={selectedWs} onChange={(e) => setSelectedWs(e.target.value)} className="ml-2 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
+              <option value="">(default — created on first add)</option>
+              {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+          </label>
+          <input value={newWsName} onChange={(e) => setNewWsName(e.target.value)} placeholder="New workspace name" className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm" />
+          <button onClick={doCreateWorkspace} className="rounded-md bg-accent px-3 py-1.5 text-sm font-semibold text-ink">Create workspace</button>
+          {selectedWs && (
+            <button onClick={async () => {
+              if (!confirm("Delete this workspace and its project registrations? Project files on disk are NOT deleted.")) return;
+              try {
+                await deleteWorkspace(selectedWs);
+                setWorkspaces((ws) => ws.filter((w) => w.id !== selectedWs));
+                setSelectedWs("");
+                listProjects().then(setProjects).catch(() => {});
+                setWsMsg("Workspace deleted.");
+              } catch (e) { setWsMsg(e instanceof Error ? e.message : String(e)); }
+            }} className="rounded-md border border-red-200 bg-white px-3 py-1.5 text-sm text-red-600">Delete workspace</button>
+          )}
+          {wsMsg && <span className="text-xs text-slate-500">{wsMsg}</span>}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+          {projects.filter((p) => !selectedWs || p.workspace_id === selectedWs).map((p) => (
+            <a key={p.id} href={`/project?id=${p.id}`} className="rounded-md bg-slate-100 px-3 py-1.5 text-sm hover:bg-slate-200">{p.name}</a>
+          ))}
+          {projects.filter((p) => !selectedWs || p.workspace_id === selectedWs).length === 0 && (
+            <span className="text-sm text-slate-400">No projects in this workspace yet — add one:</span>
+          )}
+          <AddProjectButton workspaceId={selectedWs || "default"} onDone={() => listProjects().then(setProjects).catch(() => {})} />
+        </div>
+      </section>
 
       <div className="mt-5 flex gap-2 border-b border-white/10">
         {TABS.map((t) => (
@@ -254,6 +315,32 @@ function ProjectInner() {
           <button onClick={doScan} disabled={busy} className="mt-4 rounded-md bg-accent px-4 py-2 font-semibold text-ink disabled:opacity-40">
             {busy ? "Scanning…" : "Re-Scan & Re-Test"}
           </button>
+
+          <section className="mt-6 max-w-2xl rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold">GitHub sync</h3>
+              <button onClick={refreshGitStatus} className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs">Refresh status</button>
+            </div>
+            {gitInfo === null && <p className="mt-2 text-sm text-slate-400">Loading git status…</p>}
+            {gitInfo && !gitInfo.is_repo && (
+              <p className="mt-2 text-sm text-slate-500">This project is not a git repository. Initialize one or import it from GitHub in Settings.</p>
+            )}
+            {gitInfo?.is_repo && (
+              <p className="mt-2 text-sm text-slate-600">
+                <strong>{gitInfo.branch ?? "(detached)"}</strong> · {gitInfo.dirty_count} uncommitted change(s) · ahead {gitInfo.ahead} / behind {gitInfo.behind}
+                {gitInfo.remote_url ? <> · <span className="text-slate-400">{gitInfo.remote_url}</span></> : <> · <span className="text-warn">no origin remote</span></>}
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <input value={commitMsg} onChange={(e) => setCommitMsg(e.target.value)} placeholder="Commit message" className="min-w-[220px] flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm" />
+              <button disabled={gitBusy || !gitInfo?.is_repo} onClick={() => doGitAction("commit")} className="rounded-md bg-accent px-3 py-1.5 text-sm font-semibold text-ink disabled:opacity-40">Commit</button>
+              <button disabled={gitBusy || !gitInfo?.is_repo} onClick={() => doGitAction("push")} className="rounded-md bg-black px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-40">Push</button>
+              <button disabled={gitBusy || !gitInfo?.is_repo} onClick={() => doGitAction("pull")} className="rounded-md bg-white px-3 py-1.5 text-sm border border-slate-300 disabled:opacity-40">Pull</button>
+              <button disabled={gitBusy || !gitInfo?.is_repo} onClick={() => doGitAction("sync")} className="rounded-md bg-white px-3 py-1.5 text-sm border border-slate-300 disabled:opacity-40">Sync (pull + push)</button>
+            </div>
+            <p className="mt-2 text-[11px] text-slate-400">Push/pull use the GitHub token from Settings when the remote is HTTPS. Connect it there first.</p>
+            {gitMsg && <p className="mt-2 text-sm text-slate-600">{gitMsg}</p>}
+          </section>
         </div>
       )}
 
@@ -467,10 +554,22 @@ function ProjectInner() {
 
 function AddProjectButton({ workspaceId, onDone }: { workspaceId: string; onDone: () => void }) {
   const [path, setPath] = useState("");
+  const [err, setErr] = useState("");
+  async function browse() {
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({ directory: true, multiple: false, title: "Select project folder" });
+      if (typeof picked === "string" && picked) setPath(picked);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }
   return (
-    <form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); try { await addProject(workspaceId, path); onDone(); } catch { /* surfaced in desktop */ } }}>
-      <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\\path\\to\\project" className="rounded-md bg-black/40 border border-white/10 px-2 py-1.5 text-sm" />
-      <button className="rounded-md bg-white/10 px-3 py-1.5 text-sm">Add project folder</button>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={async (e) => { e.preventDefault(); try { await addProject(workspaceId, path); setPath(""); onDone(); } catch (err2) { setErr(err2 instanceof Error ? err2.message : String(err2)); } }}>
+      <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\\path\\to\\project" className="rounded-md bg-black/40 border border-slate-300 px-2 py-1.5 text-sm" />
+      <button type="button" onClick={browse} className="rounded-md bg-black px-3 py-1.5 text-sm font-semibold text-white">Browse…</button>
+      <button className="rounded-md bg-accent px-3 py-1.5 text-sm font-semibold text-ink">Add project folder</button>
+      {err && <span className="text-xs text-red-600">{err}</span>}
     </form>
   );
 }
