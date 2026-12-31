@@ -73,6 +73,14 @@ category, severity, audit prompt, pass/fail criteria) — saved in your user ski
 folder and merged over the builtins — and edit any skill (saving creates your override
 copy). New/edited skills appear in Manual mode immediately.
 
+**Skills Area (left menu):** the first-class home of the rules, mirroring §2.4 of the
+original design. Every skill (25 builtins + yours) lists with severity and origin
+badges (`builtin` / `custom` / `override`), a **persisted enable/disable toggle**
+(disabled skills never run, in Automatic or Manual mode — the toggle lives in SQLite),
+search, **Edit/view** (prompt, pass/fail criteria, body, deterministic checks; saving
+stores your override copy in the user skills folder), **Delete** (custom skills, or an
+override to restore the builtin), and a **create** form for your own audit questions.
+
 ### Execution Plan tab
 
 1. *Generate Plan from Latest Scan*: steps with **unified diffs** per file.

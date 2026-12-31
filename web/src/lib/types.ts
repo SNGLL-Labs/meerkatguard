@@ -56,6 +56,7 @@ export interface Skill {
   category: string;
   severity_default: string;
   enabled: boolean;
+  source: string; // builtin | custom | override
 }
 
 export interface LoadBucket {

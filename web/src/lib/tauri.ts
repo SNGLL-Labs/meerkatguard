@@ -184,6 +184,10 @@ export const createCustomSkill = (v: { title: string; category: string; severity
   invoke<string>("create_custom_skill", v);
 export const saveSkillBody = (slug: string, fullText: string) =>
   invoke("save_skill_body", { slug, fullText });
+export const setSkillEnabled = (slug: string, enabled: boolean) =>
+  invoke("set_skill_enabled", { slug, enabled });
+export const deleteCustomSkill = (slug: string) =>
+  invoke("delete_custom_skill", { slug });
 export const changePin = (oldPin: string, newPin: string) =>
   invoke("change_pin", { oldPin, newPin });
 export const githubListRepos = () =>

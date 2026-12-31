@@ -44,6 +44,17 @@ export default function GuidePage() {
           </ul>
         </Section>
 
+        <Section title="2b. Skills Area (left menu)">
+          <p>The <strong>Skills</strong> item in the left menu is the home of your audit rules — all 25 defaults loaded from <code>skills/*.md</code>, plus your custom ones:</p>
+          <ul className="list-disc space-y-1 pl-5">
+            <li><strong>Toggle:</strong> the checkbox enables/disables a skill <em>persistently</em> — disabled skills never run, in Automatic or Manual scans.</li>
+            <li><strong>Badges:</strong> severity (critical→low) and origin — <em>builtin</em>, <em>custom</em> (yours), <em>override</em> (your edited copy of a builtin).</li>
+            <li><strong>Edit / view:</strong> inspect and change the audit prompt, pass/fail criteria and body; saving stores your override copy (builtins on disk are never modified).</li>
+            <li><strong>Delete:</strong> removes a custom skill, or an override (which restores the builtin). Builtins themselves can only be disabled.</li>
+            <li><strong>Create:</strong> write your own audit question at the bottom — it joins the list and Manual scans immediately.</li>
+          </ul>
+        </Section>
+
         <Section title="3. Traffic & Stress Lab">
           <p>Load-test your <strong>local</strong> app — never production:</p>
           <ul className="list-disc space-y-1 pl-5">

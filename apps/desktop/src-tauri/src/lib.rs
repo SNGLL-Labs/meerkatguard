@@ -73,6 +73,8 @@ pub fn run() {
             commands::detect_tools,
             commands::install_tool,
             commands::list_skills,
+            commands::set_skill_enabled,
+            commands::delete_custom_skill,
             commands::run_scan,
             commands::get_scan_history,
             commands::list_containers,

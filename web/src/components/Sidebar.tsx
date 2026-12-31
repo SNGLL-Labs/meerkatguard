@@ -9,6 +9,7 @@ import type { Project, Workspace } from "@/lib/types";
 
 const NAV = [
   { href: "/project", label: "Project & Scan", icon: "◎" },
+  { href: "/skills", label: "Skills", icon: "✦" },
   { href: "/github", label: "GitHub", icon: "GH" },
   { href: "/lab", label: "Traffic & Stress Lab", icon: "▲" },
   { href: "/certify", label: "Certification", icon: "★" },

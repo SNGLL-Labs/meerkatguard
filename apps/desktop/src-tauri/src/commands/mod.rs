@@ -299,22 +299,163 @@ pub struct SkillDto {
     pub category: String,
     pub severity_default: String,
     pub enabled: bool,
+    /// builtin | custom | override (user copy of a builtin)
+    pub source: String,
+}
+
+/// Origin of each merged skill: user-dir files are "custom" (or "override"
+/// when a builtin with the same slug exists); everything else is "builtin".
+fn skill_sources(
+    state: &AppState,
+    skills: &[meerkat_core::skills::Skill],
+) -> std::collections::HashMap<String, String> {
+    let builtin_slugs: std::collections::HashSet<String> = skills_dir(state)
+        .and_then(|d| meerkat_core::skills::load_skills(&d).map_err(|e| e.to_string()))
+        .map(|v| v.into_iter().map(|s| s.meta.slug).collect())
+        .unwrap_or_default();
+    let user_dir = state.user_skills_dir.lock().unwrap().clone();
+    let mut out = std::collections::HashMap::new();
+    for s in skills {
+        let is_user = user_dir
+            .as_ref()
+            .map(|d| std::path::Path::new(&s.source_path).starts_with(d))
+            .unwrap_or(false);
+        let source = if is_user {
+            if builtin_slugs.contains(&s.meta.slug) {
+                "override"
+            } else {
+                "custom"
+            }
+        } else {
+            "builtin"
+        };
+        out.insert(s.meta.slug.clone(), source.to_string());
+    }
+    out
+}
+
+/// Upsert skill rows and return slug → enabled (persisted toggles, §2.4/default true).
+async fn skill_enabled_map(
+    pool: &sqlx::SqlitePool,
+    skills: &[meerkat_core::skills::Skill],
+    sources: &std::collections::HashMap<String, String>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    for s in skills {
+        sqlx::query(
+            "INSERT INTO skills(id,slug,source,title,category,enabled) VALUES(?,?,?,?,?,1) ON CONFLICT(slug) DO UPDATE SET title=excluded.title, category=excluded.category, source=excluded.source",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&s.meta.slug)
+        .bind(sources.get(&s.meta.slug).map(|x| x.as_str()).unwrap_or("builtin"))
+        .bind(&s.meta.title)
+        .bind(&s.meta.category)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    let rows = sqlx::query("SELECT slug,enabled FROM skills")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut map = std::collections::HashMap::new();
+    for r in rows {
+        map.insert(
+            r.try_get::<String, _>("slug").unwrap_or_default(),
+            r.try_get::<i64, _>("enabled").unwrap_or(1) != 0,
+        );
+    }
+    Ok(map)
 }
 
 #[tauri::command]
 pub async fn list_skills(state: State<'_, AppState>) -> Result<Vec<SkillDto>, String> {
     require_unlocked(&state)?;
     let skills = load_all_skills(&state)?;
+    let sources = skill_sources(&state, &skills);
+    let pool = pool(&state)?;
+    let enabled_map = skill_enabled_map(&pool, &skills, &sources).await?;
     Ok(skills
         .into_iter()
         .map(|s| SkillDto {
+            source: sources
+                .get(&s.meta.slug)
+                .cloned()
+                .unwrap_or_else(|| "builtin".into()),
+            enabled: enabled_map.get(&s.meta.slug).copied().unwrap_or(true),
             slug: s.meta.slug.clone(),
             title: s.meta.title.clone(),
             category: s.meta.category.clone(),
             severity_default: s.meta.severity_default.clone(),
-            enabled: true,
         })
         .collect())
+}
+
+#[tauri::command]
+pub async fn set_skill_enabled(
+    state: State<'_, AppState>,
+    slug: String,
+    enabled: bool,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
+    if !valid_slug(&slug) {
+        return Err("invalid slug".into());
+    }
+    let pool = pool(&state)?;
+    let done = sqlx::query("UPDATE skills SET enabled=? WHERE slug=?")
+        .bind(enabled as i64)
+        .bind(&slug)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if done.rows_affected() == 0 {
+        // Row may not exist yet (skills table seeds on list) — create it enabled/disabled.
+        let skills = load_all_skills(&state)?;
+        let s = skills
+            .iter()
+            .find(|s| s.meta.slug == slug)
+            .ok_or_else(|| format!("skill {slug} not found"))?;
+        sqlx::query(
+            "INSERT INTO skills(id,slug,source,title,category,enabled) VALUES(?,?,?,?,?,?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&s.meta.slug)
+        .bind("builtin")
+        .bind(&s.meta.title)
+        .bind(&s.meta.category)
+        .bind(enabled as i64)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Delete a user-defined skill file (builtin skills can only be disabled;
+/// deleting an override restores the builtin).
+#[tauri::command]
+pub async fn delete_custom_skill(state: State<'_, AppState>, slug: String) -> Result<(), String> {
+    require_unlocked(&state)?;
+    if !valid_slug(&slug) {
+        return Err("invalid slug".into());
+    }
+    let dir = user_skills_dir(&state)?;
+    let file = dir.join(format!("{slug}.md"));
+    if !file.exists() {
+        return Err(
+            "only custom/override skills can be deleted (builtins can be disabled instead)".into(),
+        );
+    }
+    std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    // If no builtin with this slug remains merged, drop its DB row too.
+    let still_exists = load_all_skills(&state)?.iter().any(|s| s.meta.slug == slug);
+    if !still_exists {
+        let pool = pool(&state)?;
+        let _ = sqlx::query("DELETE FROM skills WHERE slug=?")
+            .bind(&slug)
+            .execute(&pool)
+            .await;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -346,14 +487,19 @@ pub async fn run_scan(
     };
     let root = Path::new(&root_path);
     let all = load_all_skills(&state)?;
+    let sources = skill_sources(&state, &all);
+    let enabled_map = skill_enabled_map(&pool, &all, &sources).await?;
     let selected: Vec<_> = all
         .into_iter()
         .map(|s| {
-            let on = mode != "manual"
-                || skill_slugs
-                    .as_ref()
-                    .map(|v| v.contains(&s.meta.slug))
-                    .unwrap_or(true);
+            // Disabled in the Skills area never runs, in either mode.
+            let db_enabled = enabled_map.get(&s.meta.slug).copied().unwrap_or(true);
+            let on = db_enabled
+                && (mode != "manual"
+                    || skill_slugs
+                        .as_ref()
+                        .map(|v| v.contains(&s.meta.slug))
+                        .unwrap_or(true));
             (s, on)
         })
         .collect();
