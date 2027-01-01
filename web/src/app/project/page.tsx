@@ -295,7 +295,7 @@ function ProjectInner() {
         <div className="mt-4">
           <div className="flex items-center gap-3">
             <select value={mode} onChange={(e) => setMode(e.target.value as "automatic" | "manual")} className="rounded-md bg-black/40 border border-white/10 px-2 py-1.5 text-sm">
-              <option value="automatic">Automatic — all 25 skills</option>
+              <option value="automatic">Automatic — all 30 skills</option>
               <option value="manual">Manual — selected subset</option>
             </select>
             <button onClick={doScan} disabled={busy} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink disabled:opacity-40">{busy ? "Scanning…" : "Run Scan"}</button>

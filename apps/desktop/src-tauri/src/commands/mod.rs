@@ -342,13 +342,14 @@ async fn skill_enabled_map(
 ) -> Result<std::collections::HashMap<String, bool>, String> {
     for s in skills {
         sqlx::query(
-            "INSERT INTO skills(id,slug,source,title,category,enabled) VALUES(?,?,?,?,?,1) ON CONFLICT(slug) DO UPDATE SET title=excluded.title, category=excluded.category, source=excluded.source",
+            "INSERT INTO skills(id,slug,source,title,category,enabled) VALUES(?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET title=excluded.title, category=excluded.category, source=excluded.source",
         )
         .bind(uuid::Uuid::new_v4().to_string())
         .bind(&s.meta.slug)
         .bind(sources.get(&s.meta.slug).map(|x| x.as_str()).unwrap_or("builtin"))
         .bind(&s.meta.title)
         .bind(&s.meta.category)
+        .bind(s.meta.enabled_by_default as i64)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;

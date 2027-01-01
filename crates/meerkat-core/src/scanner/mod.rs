@@ -891,6 +891,230 @@ fn evaluate(c: &Corpus, root: &Path, skill: &Skill) -> Finding {
                 )
             }
         }
+        "26" => {
+            // Secure session tokens: never in localStorage, HttpOnly cookies, logout invalidation.
+            let bad: Vec<Evidence> = c
+                .find("localStorage.setItem")
+                .into_iter()
+                .chain(c.find("sessionStorage.setItem"))
+                .filter(|e| {
+                    let d = e.detail.to_ascii_lowercase();
+                    d.contains("token")
+                        || d.contains("jwt")
+                        || d.contains("session")
+                        || d.contains("auth")
+                })
+                .collect();
+            if !bad.is_empty() {
+                finding(
+                    skill,
+                    Verdict::Fail,
+                    bad.into_iter().take(5).collect(),
+                    "session token stored in browser storage (localStorage/sessionStorage)",
+                )
+            } else if c.has_surface(&["jwt", "jsonwebtoken", "Bearer", "session"]) {
+                let cookies = c
+                    .find("Set-Cookie")
+                    .into_iter()
+                    .chain(c.find("cookie("))
+                    .collect::<Vec<_>>();
+                if !cookies.is_empty() {
+                    finding(
+                        skill,
+                        Verdict::Pass,
+                        cookies.into_iter().take(3).collect(),
+                        "cookie-based session detected (verify flags in skill 09/browser probe)",
+                    )
+                } else {
+                    finding(skill, Verdict::Unknown, vec![], "session auth surface found but token storage cannot be confirmed from source")
+                }
+            } else {
+                finding(
+                    skill,
+                    Verdict::NotApplicable,
+                    vec![],
+                    "no session/JWT auth surface detected",
+                )
+            }
+        }
+        "27" => {
+            let surface = c
+                .find("otp")
+                .into_iter()
+                .chain(c.find("OTP"))
+                .chain(c.find("verificationCode"))
+                .chain(c.find("twoFactor"))
+                .chain(c.find("totp"))
+                .collect::<Vec<_>>();
+            if surface.is_empty() {
+                return finding(
+                    skill,
+                    Verdict::NotApplicable,
+                    vec![],
+                    "no OTP/2FA surface detected",
+                );
+            }
+            let mut missing = Vec::new();
+            if !c.any(&["expir", "Expir", "ttl", "TTL", "expiresAt", "maxAge"]) {
+                missing.push("expiry");
+            }
+            if !c.any(&[
+                "usedAt",
+                "consumed",
+                "singleUse",
+                "oneTime",
+                "invalidate",
+                "deleteCode",
+            ]) {
+                missing.push("single-use consumption");
+            }
+            if !c.any(&["attempt", "lockout", "locked", "rateLimit", "throttle"]) {
+                missing.push("attempt lockout/throttle");
+            }
+            if missing.is_empty() {
+                finding(
+                    skill,
+                    Verdict::Pass,
+                    surface.into_iter().take(3).collect(),
+                    "OTP expiry, single-use and throttling patterns present",
+                )
+            } else {
+                finding(
+                    skill,
+                    Verdict::Fail,
+                    surface.into_iter().take(5).collect(),
+                    &format!("OTP hardening missing: {}", missing.join(", ")),
+                )
+            }
+        }
+        "28" => {
+            let surface = c
+                .find("forgot")
+                .into_iter()
+                .chain(c.find("resetPassword"))
+                .chain(c.find("passwordReset"))
+                .chain(c.find("resetToken"))
+                .chain(c.find("recovery"))
+                .collect::<Vec<_>>();
+            if surface.is_empty() {
+                return finding(
+                    skill,
+                    Verdict::NotApplicable,
+                    vec![],
+                    "no password-reset surface detected",
+                );
+            }
+            let mut missing = Vec::new();
+            if !c.any(&["expir", "Expir", "ttl", "TTL", "expiresAt"]) {
+                missing.push("short expiry");
+            }
+            if !c.any(&[
+                "usedAt",
+                "consumed",
+                "invalidate",
+                "deleteToken",
+                "singleUse",
+            ]) {
+                missing.push("single-use invalidation");
+            }
+            if missing.is_empty() {
+                finding(
+                    skill,
+                    Verdict::Pass,
+                    surface.into_iter().take(3).collect(),
+                    "reset tokens expire and are consumed on use",
+                )
+            } else {
+                finding(
+                    skill,
+                    Verdict::Fail,
+                    surface.into_iter().take(5).collect(),
+                    &format!("reset-link hardening missing: {}", missing.join(", ")),
+                )
+            }
+        }
+        "29" => {
+            let pkgs = crate::projects::parse_packages(root);
+            let npm: Vec<_> = pkgs.iter().filter(|p| p.ecosystem == "npm").collect();
+            if npm.is_empty() {
+                return finding(
+                    skill,
+                    Verdict::NotApplicable,
+                    vec![],
+                    "no npm dependencies to check for unused packages",
+                );
+            }
+            // Usage must come from source/config, never the manifest itself
+            // (package.json quotes every declared dependency by definition).
+            let text = c
+                .files
+                .iter()
+                .filter(|(rel, _)| {
+                    !rel.ends_with("package.json")
+                        && !rel.ends_with("package-lock.json")
+                        && !rel.ends_with("yarn.lock")
+                        && !rel.ends_with("pnpm-lock.yaml")
+                })
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let unused: Vec<String> = npm
+                .iter()
+                .filter(|p| {
+                    let n = &p.name;
+                    !(text.contains(&format!("\"{n}\""))
+                        || text.contains(&format!("'{n}'"))
+                        || text.contains(&format!("\"{n}/"))
+                        || text.contains(&format!("'{n}/")))
+                })
+                .map(|p| p.name.clone())
+                .collect();
+            if unused.is_empty() {
+                finding(
+                    skill,
+                    Verdict::Pass,
+                    vec![],
+                    "all npm dependencies are referenced in source",
+                )
+            } else {
+                finding(
+                    skill,
+                    Verdict::Fail,
+                    unused.iter().map(|n| Evidence { path: "package.json".into(), line: None, probe: "unused-dependency".into(), detail: format!("'{n}' is declared but never imported/required (verify CLI/build-time usage before removing)") }).collect(),
+                    "unused dependency candidates found",
+                )
+            }
+        }
+        "30" => {
+            let mut hits: Vec<Evidence> = c
+                .find("DEBUG=true")
+                .into_iter()
+                .chain(c.find("DEBUG = true"))
+                .chain(c.find("debug: true"))
+                .chain(c.find("err.stack"))
+                .chain(c.find("error.stack"))
+                .chain(c.find("sourceMap: true"))
+                .chain(c.find("devtool"))
+                .collect();
+            hits.retain(|e| !e.detail.contains("placeholder"));
+            if !hits.is_empty() {
+                finding(skill, Verdict::Fail, hits.into_iter().take(5).collect(), "debug mode, exposed stack traces or dev sourcemaps found in committed config/code")
+            } else if c.any(&["NODE_ENV", "process.env", "os.environ"]) {
+                finding(
+                    skill,
+                    Verdict::Pass,
+                    vec![],
+                    "environment-based configuration present; no debug-mode markers found",
+                )
+            } else {
+                finding(
+                    skill,
+                    Verdict::Unknown,
+                    vec![],
+                    "environment/debug configuration inconclusive",
+                )
+            }
+        }
         _ => finding(
             skill,
             Verdict::Unknown,
@@ -968,6 +1192,35 @@ mod tests {
         assert_eq!(findings[1].verdict, Verdict::Fail);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn flags_localstorage_token_and_unused_dep() {
+        let dir = tmp_project(&[
+            (
+                "app.js",
+                "localStorage.setItem('authToken', jwt);\nconst e = require('express');",
+            ),
+            (
+                "package.json",
+                r#"{"dependencies":{"express":"^4.0.0","left-pad":"^1.0.0"}}"#,
+            ),
+        ]);
+        let sel = vec![
+            (skill("26-secure-session-tokens"), true),
+            (skill("29-unused-dependency-cleanup"), true),
+        ];
+        let findings = scan_project_deterministic(&dir, &sel);
+        assert_eq!(findings[0].verdict, Verdict::Fail);
+        assert_eq!(findings[1].verdict, Verdict::Fail);
+        assert!(
+            findings[1].title.contains("unused")
+                || findings[1]
+                    .evidence
+                    .iter()
+                    .any(|e| e.detail.contains("left-pad"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn clean_project_passes_password_rule() {
         let dir = tmp_project(&[(

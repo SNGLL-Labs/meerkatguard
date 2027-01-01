@@ -10,7 +10,7 @@ deployed for you.
 
 ## Status
 
-MVP v0.1 — scan (25 skills) → Execution Plan (AI or deterministic diffs, human-approved
+MVP v0.1 — scan (30 skills) → Execution Plan (AI or deterministic diffs, human-approved
 apply/revert) → browser/CDP probes → Docker test envs → load/stress lab with chaos
 proxy → package audit (registries + OSV CVEs) → 5-pillar `Ready for Real Production`
 certification. MCP server (`meerkat-mcp`) included. Remaining ops tasks: add the
@@ -25,7 +25,7 @@ Complete user guide (section by section): [`docs/GUIDE.md`](docs/GUIDE.md) and t
 - `apps/meerkat-mcp` — `meerkat-mcp` binary: Model Context Protocol server (stdio)
 - `apps/desktop` — Tauri v2 shell + commands
 - `web` — Next.js 16 App Router frontend (static export, talks to Rust via Tauri IPC)
-- `skills` — 25 default audit skills (`*.md`, YAML frontmatter + criteria)
+- `skills` — 30 default audit skills (`*.md`, YAML frontmatter + criteria; loader accepts both the original and the expanded catalog schema)
 - `fixtures` — intentionally vulnerable / clean sample apps for tests
 
 ## Develop

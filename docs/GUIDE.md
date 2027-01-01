@@ -50,7 +50,7 @@ times as needed until everything applicable is green.
 
 ### Scan tab
 
-- **Automatic:** evaluates all **25 skills** (security + scalability).
+- **Automatic:** evaluates all **30 skills** (security + scalability).
 - **Manual:** only the checked subset.
 - **Run Scan:** walks the project respecting `.gitignore`, applies deterministic Rust
   rules and, when an AI provider is configured, a complementary LLM assessment.
@@ -58,15 +58,16 @@ times as needed until everything applicable is green.
   uploads…) · `unknown` (insufficient evidence; blocks certification). Every finding
   cites `path:line` evidence; secret values are always redacted.
 
-The 25 skills cover: authentication & access control, encrypted password storage,
+The 30 skills cover: authentication & access control, encrypted password storage & strong policy, secure session tokens, OTP hardening, expiring reset links,
 IDOR/locked access, unprotected admin routes, mass assignment, server-side form
 validation, server-side price/quantity/coupon validation, webhook signatures, HTTPS &
 secure cookies, secrets outside the browser, git-history secret leaks, secure file
 uploads, private user files, excessive API data exposure, SQL/NoSQL injection, XSS,
 prompt injection, SSRF, command injection/path traversal, CSRF/CORS/security headers,
-rate limiting, race conditions, up-to-date dependencies, deserialization/log leaks/
-environment separation, and large-scale resilience (pooling, timeouts, health checks,
-graceful shutdown).
+rate limiting, race conditions, up-to-date dependencies & CVE checks, unused-dependency
+cleanup, suspicious-activity logging / log leaks / environment separation, debug mode
+disabled & environment separation, and large-scale resilience (pooling, timeouts,
+health checks, graceful shutdown).
 
 **Custom skills:** below the toggles you can create your own audit skills (title,
 category, severity, audit prompt, pass/fail criteria) — saved in your user skills
