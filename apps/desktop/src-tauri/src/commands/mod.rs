@@ -2432,21 +2432,7 @@ pub async fn start_test_container(
     } else {
         host_port
     };
-    let env: Vec<(String, String)> = match kind.as_str() {
-        "postgres" => vec![
-            ("POSTGRES_PASSWORD".into(), "meerkat_test".into()),
-            ("POSTGRES_DB".into(), "meerkat_test".into()),
-        ],
-        "mysql" | "mariadb" => vec![
-            ("MYSQL_ROOT_PASSWORD".into(), "meerkat_test".into()),
-            ("MYSQL_DATABASE".into(), "meerkat_test".into()),
-        ],
-        "mongo" | "mongodb" => vec![
-            ("MONGO_INITDB_ROOT_USERNAME".into(), "meerkat".into()),
-            ("MONGO_INITDB_ROOT_PASSWORD".into(), "meerkat_test".into()),
-        ],
-        _ => vec![],
-    };
+    let env = default_service_env(&kind);
     let short = project_id.chars().take(8).collect::<String>();
     let spec = meerkat_core::docker::ServiceSpec {
         kind: kind.clone(),
@@ -2488,6 +2474,32 @@ pub async fn start_test_container(
     })
 }
 
+fn default_service_env(kind: &str) -> Vec<(String, String)> {
+    match kind {
+        "postgres" => vec![
+            ("POSTGRES_PASSWORD".into(), "meerkat_test".into()),
+            ("POSTGRES_DB".into(), "meerkat_test".into()),
+        ],
+        "mysql" | "mariadb" => vec![
+            ("MYSQL_ROOT_PASSWORD".into(), "meerkat_test".into()),
+            ("MYSQL_DATABASE".into(), "meerkat_test".into()),
+        ],
+        "mongo" | "mongodb" => vec![
+            ("MONGO_INITDB_ROOT_USERNAME".into(), "meerkat".into()),
+            ("MONGO_INITDB_ROOT_PASSWORD".into(), "meerkat_test".into()),
+        ],
+        _ => vec![],
+    }
+}
+
+async fn set_container_state(pool: &sqlx::SqlitePool, runtime_id: &str, state: &str) {
+    let _ = sqlx::query("UPDATE containers SET state=? WHERE runtime_id=?")
+        .bind(state)
+        .bind(runtime_id)
+        .execute(pool)
+        .await;
+}
+
 #[tauri::command]
 pub async fn stop_test_container(
     state: State<'_, AppState>,
@@ -2496,7 +2508,113 @@ pub async fn stop_test_container(
     require_unlocked(&state)?;
     use meerkat_core::docker::ContainerRuntime;
     let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
-    rt.stop(&runtime_id).await.map_err(|e| e.to_string())
+    rt.stop(&runtime_id).await.map_err(|e| e.to_string())?;
+    set_container_state(&pool(&state)?, &runtime_id, "stopped").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn docker_ping(state: State<'_, AppState>) -> Result<String, String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    rt.ping().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn docker_pause_container(state: State<'_, AppState>, runtime_id: String) -> Result<(), String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    rt.pause(&runtime_id).await.map_err(|e| e.to_string())?;
+    set_container_state(&pool(&state)?, &runtime_id, "paused").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn docker_resume_container(state: State<'_, AppState>, runtime_id: String) -> Result<(), String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    rt.unpause(&runtime_id).await.map_err(|e| e.to_string())?;
+    set_container_state(&pool(&state)?, &runtime_id, "running").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn docker_start_existing(state: State<'_, AppState>, runtime_id: String) -> Result<(), String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    rt.start(&runtime_id).await.map_err(|e| e.to_string())?;
+    set_container_state(&pool(&state)?, &runtime_id, "running").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn docker_remove_container(state: State<'_, AppState>, runtime_id: String) -> Result<(), String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT project_id,name FROM containers WHERE runtime_id=?")
+        .bind(&runtime_id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    let _ = rt.stop(&runtime_id).await;
+    rt.remove(&runtime_id).await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM containers WHERE runtime_id=?")
+        .bind(&runtime_id)
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(r) = row {
+        let pid: Option<String> = r.try_get("project_id").ok();
+        let name: String = r.try_get("name").unwrap_or_default();
+        let _ = meerkat_core::db::record_history(&pool, pid.as_deref(), "docker", &format!("removed container {name}"))
+            .await;
+    }
+    Ok(())
+}
+
+/// Update a managed container: pull the latest image for its exact tag,
+/// then recreate it with the same name/ports/env (data lives in the test
+/// container filesystem — recreate resets it).
+#[tauri::command]
+pub async fn docker_update_container(state: State<'_, AppState>, runtime_id: String) -> Result<String, String> {
+    require_unlocked(&state)?;
+    use meerkat_core::docker::ContainerRuntime;
+    let pool = pool(&state)?;
+    let row = sqlx::query("SELECT project_id,kind,image,host_port,name FROM containers WHERE runtime_id=?")
+        .bind(&runtime_id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("container {runtime_id} not found in MeerkatGuard registry"))?;
+    let project_id: String = row.try_get("project_id").unwrap_or_default();
+    let kind: String = row.try_get("kind").unwrap_or_default();
+    let image: String = row.try_get("image").unwrap_or_default();
+    let host_port = row.try_get::<i64, _>("host_port").unwrap_or(0) as u16;
+    let name: String = row.try_get("name").unwrap_or_default();
+    let rt = meerkat_core::docker::BollardRuntime::connect().map_err(|e| e.to_string())?;
+    rt.pull_image(&image).await.map_err(|e| e.to_string())?;
+    let _ = rt.stop(&runtime_id).await;
+    rt.remove(&runtime_id).await.map_err(|e| e.to_string())?;
+    let version = image.rsplit(':').next().unwrap_or("latest").to_string();
+    let spec = meerkat_core::docker::ServiceSpec {
+        kind: kind.clone(),
+        version,
+        container_name: name.clone(),
+        host_port,
+        env: default_service_env(&kind),
+    };
+    let new_id = rt.create_and_start(&spec).await.map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE containers SET runtime_id=?,state='running' WHERE runtime_id=?")
+        .bind(&new_id).bind(&runtime_id).execute(&pool).await.map_err(|e| e.to_string())?;
+    meerkat_core::db::record_history(&pool, Some(&project_id), "docker", &format!("updated {name} ({image})"))
+        .await.map_err(|e| e.to_string())?;
+    Ok(new_id)
 }
 
 // --- App self-update (signed Tauri updater) ---------------------------------

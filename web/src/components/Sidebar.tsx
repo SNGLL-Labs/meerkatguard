@@ -11,6 +11,7 @@ const NAV = [
   { href: "/project", label: "Project & Scan", icon: "◎" },
   { href: "/skills", label: "Skills", icon: "✦" },
   { href: "/github", label: "GitHub", icon: "GH" },
+  { href: "/docker", label: "Docker Environments", icon: "🐳" },
   { href: "/lab", label: "Traffic & Stress Lab", icon: "▲" },
   { href: "/certify", label: "Certification", icon: "★" },
   { href: "/history", label: "History", icon: "◷" },

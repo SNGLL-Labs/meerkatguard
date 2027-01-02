@@ -169,6 +169,17 @@ export const startTestContainer = (projectId: string, kind: string, version: str
   invoke<ContainerInfo>("start_test_container", { projectId, kind, version, hostPort });
 export const stopTestContainer = (runtimeId: string) =>
   invoke("stop_test_container", { runtimeId });
+export const dockerPing = () => invoke<string>("docker_ping");
+export const dockerPauseContainer = (runtimeId: string) =>
+  invoke("docker_pause_container", { runtimeId });
+export const dockerResumeContainer = (runtimeId: string) =>
+  invoke("docker_resume_container", { runtimeId });
+export const dockerStartExisting = (runtimeId: string) =>
+  invoke("docker_start_existing", { runtimeId });
+export const dockerRemoveContainer = (runtimeId: string) =>
+  invoke("docker_remove_container", { runtimeId });
+export const dockerUpdateContainer = (runtimeId: string) =>
+  invoke<string>("docker_update_container", { runtimeId });
 
 // --- Right-side Agent panel ---------------------------------------------------
 export const agentChat = (

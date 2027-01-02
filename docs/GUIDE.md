@@ -120,15 +120,25 @@ existing categories, plus *New category…* to start a new group.
   (streamed log) and re-audits. Breaking changes surface afterwards as Execution Plan
   steps for your approval.
 
-### Docker tab
+### Docker Environments (left menu suite)
 
-Start/stop/list MeerkatGuard-managed test containers (labelled, loopback ports only):
-PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Nginx, Caddy — exact versions,
-test credentials (`meerkat_test`) for databases. For running PostgreSQL/MySQL/MariaDB
-containers, **Seed** fills a table you name with deterministic synthetic rows
-(same seed → same dataset) to surface slow queries under real volume. Seeding only
-ever targets managed containers. Docker is the v1 runtime (Bollard); Podman is
-detected, control arrives behind its compat socket later.
+Docker is **not** a Project tab anymore — it is its own left-menu suite
+(**Docker Environments**), by design:
+
+- **Engine status** card (live ping + version, *Start Docker service*).
+- **Install:** pick a project, a service (PostgreSQL, MySQL, MariaDB, MongoDB, Redis,
+  Valkey, Nginx, Caddy), the **exact version tag you want** (suggestions per service +
+  free text, e.g. `16`, `8.4`, `latest`) and host port; *Install & start* pulls and runs
+  it labelled as MeerkatGuard-managed on loopback only, with test credentials
+  (`meerkat_test`) for databases.
+- **Lifecycle per container:** **Pause** / **Resume**, **Stop** / **Start**,
+  **Update** (pull latest for that exact tag and recreate with the same name/ports;
+  test data inside the container is reset), **Delete** (force-remove + registry row),
+  and **Seed** for running PostgreSQL/MySQL/MariaDB (deterministic synthetic rows —
+  same seed, same dataset — to surface slow queries under volume).
+- Unmanaged containers on the same Docker are listed read-only and never touched.
+  Docker is the v1 runtime (Bollard); Podman is detected in System Requirements, its
+  control arrives behind the compat socket later.
 
 ---
 
@@ -174,7 +184,7 @@ ready for real production”*; otherwise the panel lists exactly which pillar bl
 The **GitHub** item in the left sidebar is where you *manage* GitHub; **Settings** only
 holds the *configuration* (your token). Workspaces live at the top of the same sidebar:
 select/create/delete the active workspace, see its projects, and add folders with the
-native picker (`+ Add project folder…`) — the Project page mirrors this as a titled card.
+native picker (`+ Add project folder…`). Workspace management lives in the menu only — the Project page just shows project chips for selection.
 
 - **Connect (Settings):** *Create a GitHub token* opens
   `github.com/settings/personal-access-tokens/new` in your browser. Exact permissions:

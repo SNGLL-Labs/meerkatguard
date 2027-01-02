@@ -66,6 +66,8 @@ pub trait ContainerRuntime: Send + Sync {
     async fn create_and_start(&self, spec: &ServiceSpec) -> Result<String>;
     async fn start(&self, id: &str) -> Result<()>;
     async fn stop(&self, id: &str) -> Result<()>;
+    async fn pause(&self, id: &str) -> Result<()>;
+    async fn unpause(&self, id: &str) -> Result<()>;
     async fn remove(&self, id: &str) -> Result<()>;
     async fn logs(&self, id: &str, tail: usize) -> Result<String>;
 }
@@ -219,9 +221,30 @@ impl ContainerRuntime for BollardRuntime {
             .map_err(|e| MeerkatError::Db(e.to_string()))?;
         Ok(())
     }
+    async fn pause(&self, id: &str) -> Result<()> {
+        self.docker
+            .pause_container(id)
+            .await
+            .map_err(|e| MeerkatError::Db(e.to_string()))?;
+        Ok(())
+    }
+    async fn unpause(&self, id: &str) -> Result<()> {
+        self.docker
+            .unpause_container(id)
+            .await
+            .map_err(|e| MeerkatError::Db(e.to_string()))?;
+        Ok(())
+    }
     async fn remove(&self, id: &str) -> Result<()> {
         self.docker
-            .remove_container(id, None::<bollard::container::RemoveContainerOptions>)
+            .remove_container(
+                id,
+                Some(bollard::container::RemoveContainerOptions {
+                    force: true,
+                    link: false,
+                    v: false,
+                }),
+            )
             .await
             .map_err(|e| MeerkatError::Db(e.to_string()))?;
         Ok(())
@@ -253,6 +276,24 @@ impl ContainerRuntime for BollardRuntime {
 
 #[cfg(feature = "docker")]
 impl BollardRuntime {
+    /// Pull an image by exact `name:tag` (no-op when already latest locally).
+    pub async fn pull_image(&self, image: &str) -> Result<()> {
+        use bollard::image::CreateImageOptions;
+        use futures_util::StreamExt;
+        let mut stream = self.docker.create_image(
+            Some(CreateImageOptions {
+                from_image: image.to_string(),
+                ..Default::default()
+            }),
+            None,
+            None,
+        );
+        while let Some(item) = stream.next().await {
+            item.map_err(|e| MeerkatError::Db(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// Run a command inside a container (argv, no shell unless the caller
     /// explicitly passes ["sh","-c",...]). Returns combined stdout+stderr.
     /// Used by seeding (psql/mysql clients) on MeerkatGuard-managed containers.
@@ -362,6 +403,16 @@ impl ContainerRuntime for PodmanRuntime {
         .map(|_| ())
     }
     async fn stop(&self, _id: &str) -> Result<()> {
+        Err(MeerkatError::Db(
+            "Podman control not wired in v1 (see PodmanRuntime)".into(),
+        ))
+    }
+    async fn pause(&self, _id: &str) -> Result<()> {
+        Err(MeerkatError::Db(
+            "Podman control not wired in v1 (see PodmanRuntime)".into(),
+        ))
+    }
+    async fn unpause(&self, _id: &str) -> Result<()> {
         Err(MeerkatError::Db(
             "Podman control not wired in v1 (see PodmanRuntime)".into(),
         ))

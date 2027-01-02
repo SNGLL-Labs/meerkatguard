@@ -2,18 +2,14 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  addProject, applyPlan, auditPackages, createCustomSkill, createWorkspace, deleteWorkspace, generatePlan, getLatestPlan, getSkill,
-  listContainers, listProjects, listSkills, listWorkspaces, openPreview, previewDevtools, revertPlan, runBrowserFlow,
-  runHttpProbes, runScan, saveSkillBody, seedTestContainer, startTestContainer, stopTestContainer, upgradePackages,
+  applyPlan, auditPackages, createCustomSkill, generatePlan, getLatestPlan, getSkill,
+  listProjects, listSkills, openPreview, previewDevtools, revertPlan, runBrowserFlow,
+  runHttpProbes, runScan, saveSkillBody, upgradePackages,
 } from "@/lib/tauri";
 import GitSyncCard from "@/components/GitSyncCard";
-import type { ContainerInfo, Finding, PackageAudit, Plan, Project, ScanSummary, Skill, Workspace } from "@/lib/types";
+import type { Finding, PackageAudit, Plan, Project, ScanSummary, Skill } from "@/lib/types";
 
-const TABS = ["Overview", "Scan", "Execution Plan", "Browser", "Packages", "Docker"] as const;
-const DOCKER_KINDS: [string, number][] = [
-  ["postgres", 5432], ["mysql", 3306], ["mariadb", 3306], ["mongo", 27017],
-  ["redis", 6379], ["valkey", 6379], ["nginx", 80], ["caddy", 2019],
-];
+const TABS = ["Overview", "Scan", "Execution Plan", "Browser", "Packages"] as const;
 
 function verdictColor(v: string) {
   return v === "pass" ? "text-emerald-300" : v === "fail" ? "text-danger" : v === "unknown" ? "text-warn" : "text-slate-400";
@@ -34,14 +30,6 @@ function ProjectInner() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [planMsg, setPlanMsg] = useState("");
   const [packages, setPackages] = useState<PackageAudit[]>([]);
-  const [dockerKind, setDockerKind] = useState("postgres");
-  const [dockerVersion, setDockerVersion] = useState("latest");
-  const [containers, setContainers] = useState<ContainerInfo[]>([]);
-  const [dockerMsg, setDockerMsg] = useState("");
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [selectedWs, setSelectedWs] = useState("");
-  const [newWsName, setNewWsName] = useState("");
-  const [wsMsg, setWsMsg] = useState("");
   const [skillTitle, setSkillTitle] = useState("");
   const [skillCategory, setSkillCategory] = useState("custom");
   const [skillSeverity, setSkillSeverity] = useState("medium");
@@ -54,25 +42,11 @@ function ProjectInner() {
   const [editPrompt, setEditPrompt] = useState("");
   const [editPass, setEditPass] = useState("");
   const [editFail, setEditFail] = useState("");
-  const [seedTable, setSeedTable] = useState("users");
-  const [seedRows, setSeedRows] = useState(1000);
 
   useEffect(() => {
     listProjects().then(setProjects).catch(() => {});
     listSkills().then((s) => { setSkills(s); setSelected(new Set(s.map((x) => x.slug))); }).catch(() => {});
-    listWorkspaces().then((ws) => { setWorkspaces(ws); if (ws[0]) setSelectedWs(ws[0].id); }).catch(() => {});
   }, []);
-
-  async function doCreateWorkspace() {
-    if (!newWsName.trim()) return;
-    try {
-      const id = await createWorkspace(newWsName.trim());
-      setWorkspaces((w) => [...w, { id, name: newWsName.trim() }]);
-      setSelectedWs(id);
-      setWsMsg(`Workspace created.`);
-      setNewWsName("");
-    } catch (e) { setWsMsg(e instanceof Error ? e.message : String(e)); }
-  }
 
   function currentProjectId() {
     return projectId || projects[0]?.id || "";
@@ -108,39 +82,6 @@ function ProjectInner() {
       await saveSkillBody(editSlug, full);
       setSkillMsg(`Skill ${editSlug} saved (your copy overrides the builtin).`);
     } catch (e) { setSkillMsg(e instanceof Error ? e.message : String(e)); }
-  }
-
-  useEffect(() => {
-    if (tab === "Docker") refreshContainers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
-
-  async function refreshContainers() {
-    try { setContainers(await listContainers()); }
-    catch (e) { setDockerMsg(e instanceof Error ? e.message : String(e)); }
-  }
-
-  async function doStartContainer() {
-    setDockerMsg("Starting container (pulling image if needed)…");
-    try {
-      const pid = projectId || projects[0]?.id || "demo";
-      const port = DOCKER_KINDS.find(([k]) => k === dockerKind)?.[1] ?? 0;
-      const c = await startTestContainer(pid, dockerKind, dockerVersion, port);
-      setDockerMsg(`Started ${c.name} (${c.image}) on ${c.ports.join(", ")}`);
-      await refreshContainers();
-    } catch (e) {
-      setDockerMsg(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function doStopContainer(id: string) {
-    try {
-      await stopTestContainer(id);
-      setDockerMsg("Container stopped.");
-      await refreshContainers();
-    } catch (e) {
-      setDockerMsg(e instanceof Error ? e.message : String(e));
-    }
   }
 
   async function doScan() {
@@ -221,44 +162,15 @@ function ProjectInner() {
       <h1 className="text-2xl font-bold">Project</h1>
       <p className="text-sm text-slate-400">Workspaces & local projects · Rescan loop until every pillar is green.</p>
 
-      <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <h2 className="font-bold">Workspaces &amp; Projects</h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Create a workspace, select it, then add local project folders to it. Projects below belong to the selected workspace.
-        </p>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <label className="text-sm text-slate-600">Workspace:
-            <select value={selectedWs} onChange={(e) => setSelectedWs(e.target.value)} className="ml-2 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
-              <option value="">(default — created on first add)</option>
-              {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-            </select>
-          </label>
-          <input value={newWsName} onChange={(e) => setNewWsName(e.target.value)} placeholder="New workspace name" className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm" />
-          <button onClick={doCreateWorkspace} className="rounded-md bg-accent px-3 py-1.5 text-sm font-semibold text-ink">Create workspace</button>
-          {selectedWs && (
-            <button onClick={async () => {
-              if (!confirm("Delete this workspace and its project registrations? Project files on disk are NOT deleted.")) return;
-              try {
-                await deleteWorkspace(selectedWs);
-                setWorkspaces((ws) => ws.filter((w) => w.id !== selectedWs));
-                setSelectedWs("");
-                listProjects().then(setProjects).catch(() => {});
-                setWsMsg("Workspace deleted.");
-              } catch (e) { setWsMsg(e instanceof Error ? e.message : String(e)); }
-            }} className="rounded-md border border-red-200 bg-white px-3 py-1.5 text-sm text-red-600">Delete workspace</button>
-          )}
-          {wsMsg && <span className="text-xs text-slate-500">{wsMsg}</span>}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-          {projects.filter((p) => !selectedWs || p.workspace_id === selectedWs).map((p) => (
-            <a key={p.id} href={`/project?id=${p.id}`} className="rounded-md bg-slate-100 px-3 py-1.5 text-sm hover:bg-slate-200">{p.name}</a>
-          ))}
-          {projects.filter((p) => !selectedWs || p.workspace_id === selectedWs).length === 0 && (
-            <span className="text-sm text-slate-400">No projects in this workspace yet — add one:</span>
-          )}
-          <AddProjectButton workspaceId={selectedWs || "default"} onDone={() => listProjects().then(setProjects).catch(() => {})} />
-        </div>
-      </section>
+      {/* Workspaces are managed in the left sidebar (top section) — by design, not here. */}
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        {projects.map((p) => (
+          <a key={p.id} href={`/project?id=${p.id}`} className="rounded-md bg-slate-100 px-3 py-1.5 text-sm hover:bg-slate-200">{p.name}</a>
+        ))}
+        {projects.length === 0 && (
+          <span className="text-sm text-slate-400">No projects yet — create a workspace and add a folder from the left sidebar (Workspaces → + Add project folder…).</span>
+        )}
+      </div>
 
       <div className="mt-5 flex gap-2 border-b border-white/10">
         {TABS.map((t) => (
@@ -449,75 +361,7 @@ function ProjectInner() {
           </div>
         </div>
       )}
-
-      {tab === "Docker" && (
-        <div className="mt-4 text-sm text-slate-300">
-          <p>Local test environments managed by MeerkatGuard (labelled containers, loopback ports only).
-          Pick a service and exact version, then Start. Databases get test credentials <code>meerkat_test</code> by default.</p>
-          <div className="mt-3 flex flex-wrap items-end gap-2">
-            <label>Service
-              <select value={dockerKind} onChange={(e) => setDockerKind(e.target.value)} className="ml-2 rounded-md bg-black/40 border border-white/10 px-2 py-1.5">
-                {DOCKER_KINDS.map(([k]) => <option key={k} value={k}>{k}</option>)}
-              </select>
-            </label>
-            <label>Version
-              <input value={dockerVersion} onChange={(e) => setDockerVersion(e.target.value)} placeholder="latest" className="ml-2 w-28 rounded-md bg-black/40 border border-white/10 px-2 py-1.5" />
-            </label>
-            <button onClick={doStartContainer} className="rounded-md bg-accent px-4 py-2 font-semibold text-ink">Start container</button>
-            <button onClick={refreshContainers} className="rounded-md bg-white/10 px-3 py-2">Refresh list</button>
-          </div>
-          {dockerMsg && <p className="mt-2">{dockerMsg}</p>}
-          <div className="mt-3 grid gap-1">
-            {containers.map((c) => (
-              <div key={c.id} className="flex items-center gap-3 rounded-md border border-white/10 bg-panel px-3 py-2">
-                <span>{c.managed_by_meerkat ? "🛡" : "•"}</span>
-                <span className="flex-1">{c.name} <span className="text-slate-400">({c.image})</span></span>
-                <span className="text-xs text-slate-400">{c.state} {c.ports.join(" ")}</span>
-                {c.managed_by_meerkat && (c.image.startsWith("postgres") || c.image.startsWith("mysql") || c.image.startsWith("mariadb")) && (
-                  <span className="flex items-center gap-1">
-                    <input value={seedTable} onChange={(e) => setSeedTable(e.target.value)} className="w-24 rounded-md bg-black/40 border border-white/10 px-2 py-1 text-xs" placeholder="table" />
-                    <input type="number" value={seedRows} onChange={(e) => setSeedRows(Number(e.target.value))} className="w-20 rounded-md bg-black/40 border border-white/10 px-2 py-1 text-xs" placeholder="rows" />
-                    <button onClick={async () => {
-                      try {
-                        const kind = c.image.startsWith("postgres") ? "postgres" : c.image.startsWith("mariadb") ? "mariadb" : "mysql";
-                        const out = await seedTestContainer(projectId || projects[0]?.id || "demo", c.id, kind, seedTable, "id,email,name", seedRows);
-                        setDockerMsg(`Seeded: ${out.slice(0, 200)}`);
-                      } catch (e) { setDockerMsg(e instanceof Error ? e.message : String(e)); }
-                    }} className="rounded-md bg-white/10 px-2 py-1 text-xs">Seed</button>
-                  </span>
-                )}
-                {c.managed_by_meerkat && (
-                  <button onClick={() => doStopContainer(c.id)} className="rounded-md bg-white/10 px-2 py-1 text-xs">Stop</button>
-                )}
-              </div>
-            ))}
-            {containers.length === 0 && <p className="text-slate-500">No containers found (is Docker running? see System Requirements).</p>}
-          </div>
-        </div>
-      )}
     </div>
-  );
-}
-
-function AddProjectButton({ workspaceId, onDone }: { workspaceId: string; onDone: () => void }) {
-  const [path, setPath] = useState("");
-  const [err, setErr] = useState("");
-  async function browse() {
-    try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const picked = await open({ directory: true, multiple: false, title: "Select project folder" });
-      if (typeof picked === "string" && picked) setPath(picked);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    }
-  }
-  return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={async (e) => { e.preventDefault(); try { await addProject(workspaceId, path); setPath(""); onDone(); } catch (err2) { setErr(err2 instanceof Error ? err2.message : String(err2)); } }}>
-      <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\\path\\to\\project" className="rounded-md bg-black/40 border border-slate-300 px-2 py-1.5 text-sm" />
-      <button type="button" onClick={browse} className="rounded-md bg-black px-3 py-1.5 text-sm font-semibold text-white">Browse…</button>
-      <button className="rounded-md bg-accent px-3 py-1.5 text-sm font-semibold text-ink">Add project folder</button>
-      {err && <span className="text-xs text-red-600">{err}</span>}
-    </form>
   );
 }
 

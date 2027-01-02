@@ -32,7 +32,7 @@ export default function GuidePage() {
         </Section>
 
         <Section title="2. Project & Scan">
-          <p><strong>Workspaces:</strong> managed directly in the <strong>left sidebar</strong> (top section): select the active workspace, create one with +, delete it with ✕, see its projects, and <em>+ Add project folder…</em> (native folder picker). The same card also exists at the top of this page. The stack (Node/Rust/Python/Go…) is detected automatically.</p>
+          <p><strong>Workspaces:</strong> managed directly in the <strong>left sidebar</strong> (top section): select the active workspace, create one with +, delete it with ✕, see its projects, and <em>+ Add project folder…</em> (native folder picker). They live in the menu only — the Project page just lists project chips for selection. The stack (Node/Rust/Python/Go…) is detected automatically.</p>
           <ul className="list-disc space-y-1 pl-5">
             <li><strong>Overview:</strong> per-iteration summary — Found (failures), Fixed (applied fixes) and <em>Action Required by You</em> (e.g. rotating a leaked API key).</li>
             <li><strong>Scan:</strong> <em>Automatic</em> evaluates all 30 skills; <em>Manual</em> only the checked subset. Verdicts: <code>pass</code>, <code>fail</code>, <code>not_applicable</code> (surface absent), <code>unknown</code> (insufficient evidence — blocks certification). Every finding cites <code>path:line</code> evidence.</li>
@@ -40,7 +40,7 @@ export default function GuidePage() {
             <li><strong>Execution Plan:</strong> <em>Generate Plan</em> proposes steps with unified diffs (AI when configured; otherwise safe deterministic fixes: secrets→env vars, wildcard CORS, cookie flags, credential logging). <em>Apply</em> writes only sanitized project paths, stores backups and records a git ref; <em>Revert</em> restores. Nothing applies without your click.</li>
             <li><strong>Browser:</strong> <em>Open Preview Window</em> shows your localhost app in a native window (<em>Open Native DevTools</em> for Console/Network/Elements). <em>Run Browser/HTTP Probes</em> checks cookie flags, security headers, inert XSS reflection and leaked keys. <em>Run automated CDP flow</em> drives headless Chrome end-to-end and stores the result.</li>
             <li><strong>Packages:</strong> <em>Audit</em> compares installed vs. latest on npm/PyPI/Go/crates.io and flags OSV CVEs. <em>Upgrade with Agent</em> runs the allowlisted update command in your project and re-audits.</li>
-            <li><strong>Docker:</strong> start/stop/list MeerkatGuard-managed test containers (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Nginx, Caddy) with exact versions on loopback ports. For running database containers, <em>Seed</em> fills a table with deterministic synthetic rows.</li>
+            <li><strong>Docker:</strong> environments live in their own left-menu suite (<strong>Docker Environments</strong>) — install the exact database/server version you want, then pause, resume, stop, start, update or delete it from there (Project no longer has a Docker tab).</li>
           </ul>
         </Section>
 
